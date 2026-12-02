@@ -78,11 +78,7 @@ export default function App() {
     const pingBackend = async () => {
       setBackendReachable(null);
       try {
-        const headers = {};
-        if (storedHfToken) {
-          headers['Authorization'] = `Bearer ${storedHfToken.trim()}`;
-        }
-        const res = await fetch(`${apiBaseUrl}/api/config`, { headers });
+        const res = await fetch(`${apiBaseUrl}/api/config`);
         const contentType = res.headers.get('content-type');
         if (res.ok && contentType && contentType.includes('application/json')) {
           setBackendReachable(true);
