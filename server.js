@@ -1242,16 +1242,17 @@ app.get('/api/stream', async (req, res) => {
 
   if (transcode === 'true' || req.query.quality) {
     const startT = start || '0';
-    const supportedVideo = ['h264', 'vp8', 'vp9', 'av1'];
-    const supportedAudio = ['aac', 'mp3', 'opus', 'vorbis'];
+    const unsupportedVideo = ['h265', 'hevc', 'dvh1', 'dvhe', 'vc1', 'mpeg2video', 'theora'];
+    const unsupportedAudio = ['ac3', 'eac3', 'dts', 'dtsc', 'dtse', 'truehd', 'mlp'];
     const targetQuality = req.query.quality || 'original';
 
     const isSeeking = startT && startT !== '0';
     const isTorrentStream = resolvedUrl.includes('/api/torrent/stream');
     const sourceVideoCodec = (vcodec || '').toLowerCase();
     const sourceAudioCodec = (acodec || '').toLowerCase();
-    const canCopyVideo = supportedVideo.includes(sourceVideoCodec);
-    const canCopyAudio = supportedAudio.includes(sourceAudioCodec);
+    // Default to stream copy unless codec is explicitly unsupported (like HEVC h265)
+    const canCopyVideo = !unsupportedVideo.includes(sourceVideoCodec);
+    const canCopyAudio = !unsupportedAudio.includes(sourceAudioCodec);
 
     let vopts = [];
     if (targetQuality === '720p') {
@@ -1259,7 +1260,8 @@ app.get('/api/stream', async (req, res) => {
     } else if (targetQuality === '480p') {
       vopts = ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '23', '-g', '24', '-threads', '0', '-vf', 'scale=-2:480', '-pix_fmt', 'yuv420p', '-b:v', '800k', '-maxrate', '1200k', '-bufsize', '1800k'];
     } else if (isTorrentStream) {
-      vopts = (canCopyVideo && !isSeeking)
+      // Stream-copy ONLY explicitly h264; re-encode HEVC and unknown codecs to browser-safe H.264
+      vopts = (sourceVideoCodec === 'h264' && canCopyVideo && !isSeeking)
         ? ['-c:v', 'copy']
         : ['-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-level:v', '4.1', '-crf', '23', '-pix_fmt', 'yuv420p'];
     } else if (canCopyVideo) {

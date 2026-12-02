@@ -1031,12 +1031,12 @@ export default function App() {
               const targetIndex = preferredFile ? preferredFile.index : 0;
               const newStreamUrl = buildTorrentServerStreamUrl(mergedInfo.infoHash, targetIndex);
 
-              // Torrent filenames do not identify the embedded audio codec.
-              // Always normalize server torrent playback to browser-safe AAC.
+              // Torrent filenames do not identify embedded codecs. Let server probe.
+              // Do NOT assume h264 for video (HEVC torrents need re-encoding!)
               setNeedsTranscode(true);
               setMediaDuration(mergedInfo.duration || 0);
-              setVcodec('h264');
-              setAcodec('aac');
+              setVcodec('');  // empty -> server won't -c:v copy unsupported HEVC
+              setAcodec('aac');  // normalize audio to AAC
 
               const videoObj = attachResumeProgress({
                 id: mergedInfo.infoHash,
