@@ -1432,7 +1432,7 @@ export default function App() {
         onClose={() => setShowSettings(false)}
       >
         <div className="dialog-header" style={{ padding: '1.25rem 1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0, color: 'white' }}>
+          <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0, color: '#1a1a1a' }}>
             <Settings size={18} style={{ color: 'var(--accent-primary)' }} />
             Application Settings
           </h3>
@@ -1448,7 +1448,7 @@ export default function App() {
 
         <div className="dialog-body admin-dialog-body" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
           <div className="auth-input-group" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-            <label htmlFor="settings-client-id" style={{ fontSize: '0.85rem', color: 'rgba(255,255,255,0.7)', fontWeight: '500' }}>Google OAuth Client ID</label>
+            <label htmlFor="settings-client-id" style={{ fontSize: '0.85rem', color: '#475569', fontWeight: '500' }}>Google OAuth Client ID</label>
             <input
               type="text"
               id="settings-client-id"
@@ -1458,22 +1458,22 @@ export default function App() {
                 googleAuth.setClientId(e.target.value.trim());
               }}
               style={{
-                background: 'rgba(255,255,255,0.03)',
-                border: '1px solid rgba(255,255,255,0.1)',
+                background: '#f8f9fa',
+                border: '1px solid #e2e8f0',
                 borderRadius: '6px',
                 padding: '0.5rem 0.75rem',
-                color: 'white',
+                color: '#1a1a1a',
                 fontSize: '0.85rem',
                 width: '100%',
                 boxSizing: 'border-box'
               }}
             />
-            <p style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.4)', margin: '0.25rem 0 0 0', lineHeight: '1.4' }}>
+            <p style={{ fontSize: '0.72rem', color: '#94a3b8', margin: '0.25rem 0 0 0', lineHeight: '1.4' }}>
               Configure a Google OAuth Client ID to bypass download quotas on private Google Drive files. The client ID is stored locally in your browser.
             </p>
           </div>
 
-          <div className="auth-input-group" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '0.75rem', background: 'rgba(255,255,255,0.02)', padding: '0.75rem', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.06)' }}>
+          <div className="auth-input-group" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '0.75rem', background: '#f8f9fa', padding: '0.75rem', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
             <input
               type="checkbox"
               id="settings-offline-mode"
@@ -1497,14 +1497,14 @@ export default function App() {
               }}
             />
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-              <label htmlFor="settings-offline-mode" style={{ fontSize: '0.85rem', color: 'white', fontWeight: '500', cursor: 'pointer', margin: 0 }}>Offline Demo Mode</label>
-              <span style={{ fontSize: '0.7rem', color: 'rgba(255,255,255,0.4)', lineHeight: '1.3' }}>
+              <label htmlFor="settings-offline-mode" style={{ fontSize: '0.85rem', color: '#1a1a1a', fontWeight: '500', cursor: 'pointer', margin: 0 }}>Offline Demo Mode</label>
+              <span style={{ fontSize: '0.7rem', color: '#94a3b8', lineHeight: '1.3' }}>
                 Use mock browser storage instead of the Express backend database. Helpful for static previews.
               </span>
             </div>
           </div>
 
-          <div className="auth-input-group" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '0.75rem', background: 'rgba(255,255,255,0.02)', padding: '0.75rem', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.06)' }}>
+          <div className="auth-input-group" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '0.75rem', background: '#f8f9fa', padding: '0.75rem', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
             <input
               type="checkbox"
               id="settings-disable-fx"
@@ -1528,14 +1528,14 @@ export default function App() {
               }}
             />
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-              <label htmlFor="settings-disable-fx" style={{ fontSize: '0.85rem', color: 'white', fontWeight: '500', cursor: 'pointer', margin: 0 }}>Disable Visual Effects (TV Mode)</label>
-              <span style={{ fontSize: '0.7rem', color: 'rgba(255,255,255,0.4)', lineHeight: '1.3' }}>
+              <label htmlFor="settings-disable-fx" style={{ fontSize: '0.85rem', color: '#1a1a1a', fontWeight: '500', cursor: 'pointer', margin: 0 }}>Disable Visual Effects (TV Mode)</label>
+              <span style={{ fontSize: '0.7rem', color: '#94a3b8', lineHeight: '1.3' }}>
                 Disables the ambient cinema glow and canvas waveform animations. Highly recommended for low-RAM devices and TV browsers.
               </span>
             </div>
           </div>
 
-          <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '1.25rem', marginTop: '0.5rem' }}>
+          <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '1.25rem', marginTop: '0.5rem' }}>
             <h4 style={{ margin: '0 0 0.5rem 0', color: '#ef4444', fontSize: '0.85rem', fontWeight: '600' }}>Danger Zone</h4>
             <button
               onClick={() => {
@@ -1587,7 +1587,7 @@ export default function App() {
       {showShortcuts && (
         <dialog open className="shortcuts-dialog-modal glass-panel" style={{ display: 'flex', flexDirection: 'column' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.2rem' }}>
-            <h3 style={{ margin: 0, fontSize: '1.2rem', color: 'white' }}>Keyboard Shortcuts</h3>
+            <h3 style={{ margin: 0, fontSize: '1.2rem', color: '#1a1a1a' }}>Keyboard Shortcuts</h3>
             <button className="dialog-close-action" onClick={() => setShowShortcuts(false)} style={{ background: 'none', border: 'none', color: 'var(--text-dimmed)', cursor: 'pointer' }}>
               <X size={20} />
             </button>

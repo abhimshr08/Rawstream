@@ -154,7 +154,7 @@ export default function AuthOverlay({
               <AlertTriangle size={16} />
               <span>Backend Server Offline</span>
             </div>
-            <p style={{ margin: 0, fontSize: '0.75rem', color: 'rgba(255,255,255,0.7)', lineHeight: '1.4' }}>
+            <p style={{ margin: 0, fontSize: '0.75rem', color: '#475569', lineHeight: '1.4' }}>
               Could not connect to backend server.
             </p>
             {onToggleOfflineMode && (
@@ -162,9 +162,9 @@ export default function AuthOverlay({
                 type="button"
                 onClick={() => onToggleOfflineMode(true)}
                 style={{
-                  background: 'rgba(255,255,255,0.1)',
-                  border: '1px solid rgba(255,255,255,0.2)',
-                  color: 'white',
+                  background: '#f1f5f9',
+                  border: '1px solid #e2e8f0',
+                  color: '#1a1a1a',
                   padding: '4px 8px',
                   borderRadius: '4px',
                   fontSize: '0.75rem',
@@ -196,7 +196,7 @@ export default function AuthOverlay({
               <AlertTriangle size={16} />
               <span>Offline Demo Mode Active</span>
             </div>
-            <p style={{ margin: 0, fontSize: '0.75rem', color: 'rgba(255,255,255,0.7)', lineHeight: '1.4' }}>
+            <p style={{ margin: 0, fontSize: '0.75rem', color: '#475569', lineHeight: '1.4' }}>
               Using mock local storage database. To connect to your server, disable offline mode.
             </p>
             {onToggleOfflineMode && (
@@ -204,9 +204,9 @@ export default function AuthOverlay({
                 type="button"
                 onClick={() => onToggleOfflineMode(false)}
                 style={{
-                  background: 'rgba(255,255,255,0.1)',
-                  border: '1px solid rgba(255,255,255,0.2)',
-                  color: 'white',
+                  background: '#f1f5f9',
+                  border: '1px solid #e2e8f0',
+                  color: '#1a1a1a',
                   padding: '4px 8px',
                   borderRadius: '4px',
                   fontSize: '0.75rem',

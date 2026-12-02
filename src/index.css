@@ -2220,3 +2220,185 @@ textarea:focus-visible {
   width: 92%;
 }
 
+
+/* ============================================================
+   LIGHT THEME OVERRIDES — appended last so they win the cascade.
+   Converts leftover dark-theme component rules to a white UI.
+   ============================================================ */
+
+/* Auth / login overlay */
+.auth-overlay { background: rgba(248, 249, 250, 0.94) !important; }
+.auth-card {
+  background: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.14) !important;
+  color: #1a1a1a;
+}
+.auth-header h2 {
+  background: none !important;
+  -webkit-text-fill-color: #1a1a1a !important;
+  color: #1a1a1a !important;
+}
+.auth-header h2 span { color: #4f46e5; }
+.auth-header p { color: #64748b; }
+
+/* Auth inputs */
+.auth-input-wrapper {
+  background: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  box-shadow: none !important;
+}
+.auth-input-wrapper:focus-within {
+  background: #ffffff !important;
+  border-color: #1a1a1a !important;
+  box-shadow: 0 0 0 3px rgba(26, 26, 26, 0.12) !important;
+}
+.auth-input-wrapper input { color: #1a1a1a !important; }
+.auth-input-wrapper input::placeholder { color: #94a3b8 !important; }
+.auth-submit-btn {
+  background: linear-gradient(135deg, #1a1a1a 0%, #374151 100%) !important;
+  color: #ffffff !important;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.22) !important;
+}
+.auth-switch-btn { color: #4f46e5 !important; }
+
+/* URL input card */
+.url-box-wrapper {
+  background: #ffffff !important;
+  border: 1.5px solid #e2e8f0 !important;
+  box-shadow: none !important;
+}
+.url-box-wrapper:focus-within {
+  border-color: #1a1a1a !important;
+  box-shadow: 0 0 0 3px rgba(26, 26, 26, 0.12) !important;
+}
+.url-box-wrapper input { color: #1a1a1a !important; }
+.url-box-wrapper input::placeholder { color: #94a3b8 !important; }
+.clip-paste-action {
+  background: #f1f5f9 !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #1a1a1a !important;
+}
+.clip-paste-action:hover { background: #e2e8f0 !important; border-color: #cbd5e1 !important; }
+.reset-fields-action {
+  background: #f1f5f9 !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #1a1a1a !important;
+}
+.reset-fields-action:hover { background: #e2e8f0 !important; color: #1a1a1a !important; }
+.load-media-action {
+  background: linear-gradient(135deg, #1a1a1a 0%, #374151 100%) !important;
+  color: #ffffff !important;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.2) !important;
+}
+
+/* Header controls */
+.header-btn, .logout-btn {
+  background: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #1a1a1a !important;
+}
+.header-btn:hover, .logout-btn:hover {
+  background: #f8f9fa !important;
+  border-color: #cbd5e1 !important;
+  box-shadow: none !important;
+}
+.header-btn.active, .logout-btn.active {
+  background: #1a1a1a !important;
+  border-color: #1a1a1a !important;
+  color: #ffffff !important;
+}
+.user-profile-badge {
+  background: #f8f9fa !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #1a1a1a !important;
+}
+#user-profile-name { color: #1a1a1a !important; }
+.logout-btn { color: #64748b !important; border-left: 1px solid #e2e8f0 !important; }
+
+/* Sidebar / history */
+.history-sidebar { background: #ffffff !important; border-left: 1px solid #e2e8f0 !important; }
+.sidebar-header { border-bottom: 1px solid #e2e8f0 !important; }
+.sidebar-header h2 { color: #1a1a1a !important; }
+.clear-all-btn { color: #64748b !important; }
+.history-item {
+  background: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+}
+.history-item:hover {
+  background: #f8f9fa !important;
+  border-color: #cbd5e1 !important;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06) !important;
+}
+.history-item.active { background: #f1f5f9 !important; border-color: #1a1a1a !important; box-shadow: none !important; }
+.item-title { color: #1a1a1a !important; }
+.item-date { color: #94a3b8 !important; }
+.item-service.google { color: #2563eb !important; }
+.item-service.onedrive { color: #0891b2 !important; }
+.item-action-btn { color: #94a3b8 !important; }
+.item-action-btn:hover { color: #1a1a1a !important; background: #f1f5f9 !important; }
+.edit-title-input { background: #ffffff !important; border: 1px solid #1a1a1a !important; color: #1a1a1a !important; }
+.history-empty p { color: #1a1a1a !important; }
+.history-empty span { color: #94a3b8 !important; }
+
+/* Dialogs / toasts */
+.glass-dialog {
+  background: #ffffff !important;
+  color: #1a1a1a !important;
+  border: 1px solid #e2e8f0 !important;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.2) !important;
+}
+.glass-dialog::backdrop { background: rgba(15, 23, 42, 0.35) !important; }
+.dialog-header { border-bottom: 1px solid #e2e8f0 !important; }
+.dialog-footer { border-top: 1px solid #e2e8f0 !important; }
+.dialog-header h3, .dialog-body, .dialog-footer, .shortcuts-list span { color: #1a1a1a !important; }
+.shortcuts-list kbd {
+  background: #f1f5f9 !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #1a1a1a !important;
+  box-shadow: 0 1px #cbd5e1 !important;
+  text-shadow: none !important;
+}
+.close-dialog-btn { color: #64748b !important; }
+.close-dialog-btn:hover { color: #1a1a1a !important; }
+.notification {
+  background: #ffffff !important;
+  color: #1a1a1a !important;
+  border: 1px solid #e2e8f0 !important;
+  border-top: 2px solid #1a1a1a !important;
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.12) !important;
+}
+#notification-message { color: #1a1a1a !important; }
+
+/* Badges / misc */
+.detection-badge { background: #f1f5f9 !important; border: 1px solid #e2e8f0 !important; color: #334155 !important; }
+.metadata-badge {
+  background: #f1f5f9 !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #1a1a1a !important;
+  text-shadow: none !important;
+}
+.metadata-badge.secondary { background: #f8f9fa !important; border: 1px solid #e2e8f0 !important; color: #334155 !important; text-shadow: none !important; }
+.warning-alert { background: #fef3c7 !important; border: 1px solid #fcd34d !important; }
+.warning-alert span { color: #92400e !important; }
+.stats-meter-container { background: #f1f5f9 !important; border: 1px solid #e2e8f0 !important; }
+.kbd-key {
+  background: #f1f5f9 !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #1a1a1a !important;
+  box-shadow: 0 1px #cbd5e1 !important;
+  text-shadow: none !important;
+}
+.help-btn {
+  background: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #1a1a1a !important;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.1) !important;
+}
+.help-btn:hover { background: #1a1a1a !important; color: #ffffff !important; border-color: #1a1a1a !important; }
+
+/* Toast items */
+.toast-item { background: #ffffff !important; color: #1a1a1a !important; }
+
+/* Keep the video stage dark (normal for players) */
+.player-container { background: #0a0a0a !important; }
