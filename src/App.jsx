@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import './index.css';
 import {
   Folder, User, LogOut, HelpCircle, HardDrive,
   Trash2, X, Plus, Clipboard, FileText, AlertCircle,
