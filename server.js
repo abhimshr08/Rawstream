@@ -1832,37 +1832,42 @@ async function initDataFiles() {
   for (const filename of HF_PERSIST_FILES) {
     const localPath = path.join(DATA_DIR, filename);
     
-    // Always try to download remote data
-    const remoteContent = await hfDownloadFile(filename);
+    // Try to download remote data (best-effort — HF may be locked/unavailable)
     let remoteData = {};
-    if (remoteContent) {
-      try { remoteData = JSON.parse(remoteContent); } catch (e) {}
+    try {
+      const remoteContent = await hfDownloadFile(filename);
+      if (remoteContent) {
+        remoteData = JSON.parse(remoteContent);
+      }
+    } catch (e) {
+      console.log(`[HF Persist] Remote ${filename} unavailable (HF may be locked), keeping local data only`);
     }
     
-    // Load local data if it exists
+    // Load local data if it exists — this is the fallback when HF is down
     let localData = {};
     if (fs.existsSync(localPath)) {
       try { localData = JSON.parse(fs.readFileSync(localPath, 'utf8')); } catch (e) {}
     }
     
-    // Merge: remote data is the authoritative source, local data supplements it
-    // Use whichever has MORE entries as the base, then merge the other into it
-    const remoteCount = Object.keys(remoteData).length;
-    const localCount = Object.keys(localData).length;
-    let merged;
-    if (remoteCount >= localCount) {
-      merged = { ...remoteData, ...localData }; // local overrides on conflict
+    // If we have local data, keep it; only overwrite if remote has MORE entries
+    // This prevents wiping local data when HF account is locked/empty
+    if (Object.keys(localData).length > 0) {
+      // Keep local data; optionally merge remote if remote has more entries
+      if (Object.keys(remoteData).length > Object.keys(localData).length) {
+        const merged = { ...remoteData, ...localData };
+        fs.writeFileSync(localPath, JSON.stringify(merged, null, 2));
+        console.log(`[HF Persist] Updated ${filename} from HF repo (${Object.keys(remoteData).length} remote > ${Object.keys(localData).length} local)`);
+      } else {
+        console.log(`[HF Persist] Kept local ${filename} (${Object.keys(localData).length} entries, remote has ${Object.keys(remoteData).length})`);
+      }
+    } else if (Object.keys(remoteData).length > 0) {
+      // No local data but remote has data — restore from remote
+      fs.writeFileSync(localPath, JSON.stringify(remoteData, null, 2));
+      console.log(`[HF Persist] Restored ${filename} from HF repo (remote only, ${Object.keys(remoteData).length} entries)`);
     } else {
-      merged = { ...localData }; // local has more, keep it
-    }
-    
-    // Only write if we have data
-    if (Object.keys(merged).length > 0) {
-      fs.writeFileSync(localPath, JSON.stringify(merged, null, 2));
-      console.log(`[HF Persist] Restored ${filename} from HF repo (${remoteCount} remote, ${localCount} local, ${Object.keys(merged).length} merged)`);
-    } else if (!fs.existsSync(localPath)) {
+      // Neither has data — create empty file (preserves structure without losing anything)
       fs.writeFileSync(localPath, JSON.stringify({}));
-      console.log(`[HF Persist] Created empty ${filename}`);
+      console.log(`[HF Persist] Created empty ${filename} (no remote or local data)`);
     }
   }
 }
