@@ -572,7 +572,7 @@ export default function Player({
     };
   }, [currentVideo, webtorrentLoaded, torrentPlayerMode]);
 
-  // Note: Webtor embed uses direct iframe URL, no SDK loading needed
+  // Torrent recovery uses the server stream; no external embed fallback.
 
   const toggleFullscreen = () => {
     const container = playerRef.current;
@@ -749,6 +749,35 @@ export default function Player({
   const sourceLoadStartedAtRef = useRef(0);
   const MAX_TORRENT_RECOVERY_ATTEMPTS = 2;
   const torrentWatchdogRef = useRef(null);
+  const bufferingTimerRef = useRef(null);
+
+  const cancelPendingBuffering = () => {
+    if (bufferingTimerRef.current) {
+      clearTimeout(bufferingTimerRef.current);
+      bufferingTimerRef.current = null;
+    }
+  };
+
+  const clearBuffering = () => {
+    cancelPendingBuffering();
+    setIsBuffering(false);
+  };
+
+  const scheduleBuffering = (video, delayMs = 400) => {
+    // Ignore momentary `waiting`/`seeking` events when the browser already
+    // has enough buffered data. Only show buffering if it's still not ready.
+    if (video && video.readyState >= 3 && !video.seeking) return;
+    cancelPendingBuffering();
+    bufferingTimerRef.current = setTimeout(() => {
+      const current = videoRef.current;
+      bufferingTimerRef.current = null;
+      if (!current) {
+        setIsBuffering(false);
+        return;
+      }
+      setIsBuffering(current.readyState < 3 || current.seeking);
+    }, delayMs);
+  };
 
   const clearTorrentWatchdog = () => {
     if (torrentWatchdogRef.current) {
@@ -774,7 +803,7 @@ export default function Player({
     }
   }, [mediaDuration]);
 
-  const switchTorrentToWebtorFallback = (reason, toastMessage = 'Torrent stream buffering stalled.') => {
+  const switchTorrentRecovery = (reason, toastMessage = 'Torrent stream buffering stalled.') => {
     logDebug(reason);
     addToast(toastMessage, 'warning');
     setLoaderMessage('Buffering stream (searching for peers)...');
@@ -838,11 +867,11 @@ export default function Player({
 
         const stalledForMs = Date.now() - state.lastHealthyAt;
         if (stalledForMs >= 45000) {
-          switchTorrentToWebtorFallback(
-            `[Watchdog] Server torrent stalled for ${Math.round(stalledForMs / 1000)}s (peers=${numPeers}, speed=${downloadSpeed}, progress=${progress}). Switching to Webtor.io embed.`,
+          switchTorrentRecovery(
+            `[Watchdog] Server torrent stalled for ${Math.round(stalledForMs / 1000)}s (peers=${numPeers}, speed=${downloadSpeed}, progress=${progress}).`,
             numPeers === 0
-              ? 'Server cannot reach torrent peers right now. Switching to Webtor...'
-              : 'Server torrent stream stalled. Switching to Webtor...'
+              ? 'Server cannot reach torrent peers right now.'
+              : 'Server torrent stream stalled.'
           );
         }
       } catch (err) {
@@ -851,9 +880,9 @@ export default function Player({
         const stalledForMs = Date.now() - stateNow.lastHealthyAt;
         logDebug(`[Watchdog] Failed to fetch server torrent status: ${err.message}`);
         if (stalledForMs >= 45000) {
-          switchTorrentToWebtorFallback(
-            `[Watchdog] Server torrent status unavailable for ${Math.round(stalledForMs / 1000)}s. Switching to Webtor.io embed.`,
-            'Torrent status checks stalled. Switching to Webtor...'
+          switchTorrentRecovery(
+            `[Watchdog] Server torrent status unavailable for ${Math.round(stalledForMs / 1000)}s.`,
+            'Torrent status checks stalled.'
           );
         }
       }
@@ -1195,7 +1224,7 @@ export default function Player({
   // Event handlers
   const handlePlay = () => {
     setIsPlaying(true);
-    setIsBuffering(false);
+    clearBuffering();
     // Reset loader message so stale 'Seeking...' text never lingers after seek completes
     setLoaderMessage('Buffering stream...');
     
@@ -1234,6 +1263,7 @@ export default function Player({
   const handlePause = () => {
     void syncPlaybackProgress();
     setIsPlaying(false);
+    clearBuffering();
     if (syncIntervalRef.current) {
       clearInterval(syncIntervalRef.current);
       syncIntervalRef.current = null;
@@ -1660,7 +1690,7 @@ export default function Player({
         if (torrentWatchdogRef.current) clearTimeout(torrentWatchdogRef.current);
         torrentWatchdogRef.current = setTimeout(() => {
           if (isTorrent) {
-            switchTorrentToWebtorFallback(
+            switchTorrentRecovery(
               '[Watchdog] Server stream failed to load or buffer within 90s.',
               'Server stream failed to buffer.'
             );
@@ -1726,6 +1756,7 @@ export default function Player({
       video.load();
       clearTorrentWatchdog();
       clearServerTorrentWatchdog();
+      clearBuffering();
     };
   }, [currentVideo, torrentPlayerMode, needsTranscode, selectedQuality, vcodec, acodec, useEmbed]);
 
@@ -1738,6 +1769,7 @@ export default function Player({
       if (resumeTimeoutRef.current) clearTimeout(resumeTimeoutRef.current);
       if (visualizerAnimRef.current) cancelAnimationFrame(visualizerAnimRef.current);
       if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+      cancelPendingBuffering();
     };
   }, []);
 
@@ -2101,10 +2133,13 @@ export default function Player({
               }
             }
           }}
-          onWaiting={() => { logDebug('[Video Event] waiting (isBuffering => true)'); setIsBuffering(true); }}
-          onPlaying={() => { logDebug('[Video Event] playing (isBuffering => false)'); setIsBuffering(false); setLoaderMessage('Buffering stream...'); clearTorrentWatchdog(); }}
-          onSeeking={() => { logDebug('[Video Event] seeking (isBuffering => true)'); setIsBuffering(true); }}
-          onSeeked={() => { logDebug('[Video Event] seeked (isBuffering => false)'); setIsBuffering(false); setLoaderMessage('Buffering stream...'); }}
+          onWaiting={() => { logDebug('[Video Event] waiting'); scheduleBuffering(videoRef.current); }}
+          onPlaying={() => { logDebug('[Video Event] playing (isBuffering => false)'); clearBuffering(); setLoaderMessage('Buffering stream...'); clearTorrentWatchdog(); }}
+          onSeeking={() => { logDebug('[Video Event] seeking'); scheduleBuffering(videoRef.current, 200); }}
+          onSeeked={() => { logDebug('[Video Event] seeked (isBuffering => false)'); clearBuffering(); setLoaderMessage('Buffering stream...'); }}
+          onCanPlay={() => { logDebug('[Video Event] canplay'); if (!videoRef.current?.seeking) clearBuffering(); }}
+          onCanPlayThrough={() => { logDebug('[Video Event] canplaythrough'); clearBuffering(); }}
+          onLoadedData={() => { logDebug('[Video Event] loadeddata'); if (!videoRef.current?.seeking) clearBuffering(); }}
           onProgress={() => {
             // Update buffer bar from video.buffered ranges
             const video = videoRef.current;
