@@ -1260,9 +1260,16 @@ app.get('/api/stream', async (req, res) => {
     } else if (targetQuality === '480p') {
       vopts = ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '23', '-g', '24', '-threads', '0', '-vf', 'scale=-2:480', '-pix_fmt', 'yuv420p', '-b:v', '800k', '-maxrate', '1200k', '-bufsize', '1800k'];
     } else if (isTorrentStream) {
-      // Stream-copy ONLY explicitly h264; re-encode HEVC and unknown codecs to browser-safe H.264
-      vopts = (sourceVideoCodec === 'h264' && canCopyVideo && !isSeeking)
-        ? ['-c:v', 'copy']
+      // HF-proven approach: REMUX (stream-copy) torrent video by default.
+      // Re-encoding 1080p HEVC on a free 0.1-CPU box can never keep up and is
+      // the reason playback stalls. Modern browsers (incl. macOS Chrome/Safari)
+      // decode HEVC/H.264 via platform decoders, so copy + remux is the fix.
+      // Only re-encode codecs no browser can decode at all.
+      const hardUnsupported = ['vc1', 'mpeg2video', 'theora'];
+      const canRemux = !hardUnsupported.includes(sourceVideoCodec);
+      const isHevc = sourceVideoCodec === 'hevc' || sourceVideoCodec === 'h265';
+      vopts = canRemux
+        ? ['-c:v', 'copy', ...(isHevc ? ['-tag:v', 'hvc1'] : [])]
         : ['-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-level:v', '4.1', '-crf', '23', '-pix_fmt', 'yuv420p'];
     } else if (canCopyVideo) {
       // Source is already a browser-compatible codec (h264/vp8/vp9/av1) — just remux, don't re-encode.
