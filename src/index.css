@@ -2402,3 +2402,37 @@ textarea:focus-visible {
 
 /* Keep the video stage dark (normal for players) */
 .player-container { background: #0a0a0a !important; }
+
+/* Remove nested/double borders on inputs inside custom wrappers */
+.auth-input-wrapper input,
+.url-box-wrapper input {
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.auth-input-wrapper,
+.url-box-wrapper { overflow: hidden; }
+
+/* Header brand: remove white-gradient text that vanished on white */
+.header-logo h1 {
+  background: none !important;
+  -webkit-text-fill-color: #1a1a1a !important;
+  color: #1a1a1a !important;
+}
+.header-logo h1 span {
+  background: none !important;
+  -webkit-text-fill-color: #4f46e5 !important;
+  color: #4f46e5 !important;
+}
+
+/* Empty player stage: light, with a soft border instead of a black frame */
+.player-container {
+  background: #f8f9fa !important;
+  border: 1px solid #e2e8f0 !important;
+}
+.player-placeholder {
+  background: transparent !important;
+  color: #1a1a1a !important;
+}
