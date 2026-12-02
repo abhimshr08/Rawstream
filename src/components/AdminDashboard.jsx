@@ -311,7 +311,7 @@ export default function AdminDashboard({
 
                       return (
                         <tr key={u.username}>
-                          <td style={{ fontWeight: 500, color: 'white' }}>{u.username}</td>
+                          <td style={{ fontWeight: 500, color: '#1a1a1a' }}>{u.username}</td>
                           <td>
                             {u.isAdmin ? (
                               <span style={{ color: 'var(--accent-secondary)', fontWeight: 600 }}>Admin</span>
@@ -382,7 +382,7 @@ export default function AdminDashboard({
                           <td 
                             style={{ 
                               fontWeight: 500, 
-                              color: 'white', 
+                              color: '#1a1a1a', 
                               maxWidth: '220px', 
                               overflow: 'hidden', 
                               textOverflow: 'ellipsis', 
@@ -395,7 +395,7 @@ export default function AdminDashboard({
                           <td style={{ fontFamily: 'var(--font-mono)' }}>{sizeGB} GB</td>
                           <td>
                             <div style={{ display: 'flex', alignPosition: 'center', gap: '0.5rem', alignItems: 'center' }}>
-                              <div style={{ flex: 1, height: '6px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px', minWidth: '60px', position: 'relative', overflow: 'hidden' }}>
+                              <div style={{ flex: 1, height: '6px', background: '#e2e8f0', borderRadius: '3px', minWidth: '60px', position: 'relative', overflow: 'hidden' }}>
                                 <div style={{ width: `${progressPct}%`, height: '100%', background: 'var(--accent-primary)' }} />
                               </div>
                               <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }}>{progressPct}%</span>

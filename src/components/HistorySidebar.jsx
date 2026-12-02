@@ -138,9 +138,9 @@ export default function HistorySidebar({
                       <button 
                         className="action-btn cancel" 
                         style={{
-                          background: 'rgba(255,255,255,0.1)',
+                          background: '#f1f5f9',
                           border: 'none',
-                          color: 'var(--text-muted)',
+                          color: '#475569',
                           padding: '2px 6px',
                           borderRadius: '4px',
                           cursor: 'pointer',
