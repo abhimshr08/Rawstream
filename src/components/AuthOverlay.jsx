@@ -138,85 +138,35 @@ export default function AuthOverlay({
           <p id="auth-subtitle">{isRegister ? 'Create a secure streaming profile' : 'Sign in to access your media library'}</p>
         </div>
 
-        {backendReachable === false && !isOfflineMode && (
-          <div style={{
-            marginBottom: '1.25rem',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px',
-            background: 'rgba(239, 68, 68, 0.12)',
-            border: '1px solid rgba(239, 68, 68, 0.3)',
-            color: '#ef4444',
-            padding: '0.75rem',
-            borderRadius: '6px'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: '600', fontSize: '0.85rem' }}>
-              <AlertTriangle size={16} />
-              <span>Backend Server Offline</span>
-            </div>
-            <p style={{ margin: 0, fontSize: '0.75rem', color: '#475569', lineHeight: '1.4' }}>
-              Could not connect to backend server.
+                {backendReachable === false && !isOfflineMode && (
+          <div className="auth-notice">
+            <p className="auth-notice-title">
+              <AlertTriangle size={13} />
+              Server offline
+            </p>
+            <p className="auth-notice-text">
+              We couldn't reach the RawStream server. You can keep exploring with local demo data.
             </p>
             {onToggleOfflineMode && (
-              <button
-                type="button"
-                onClick={() => onToggleOfflineMode(true)}
-                style={{
-                  background: '#f1f5f9',
-                  border: '1px solid #e2e8f0',
-                  color: '#1a1a1a',
-                  padding: '4px 8px',
-                  borderRadius: '4px',
-                  fontSize: '0.75rem',
-                  cursor: 'pointer',
-                  fontWeight: '500',
-                  alignSelf: 'flex-start',
-                  marginTop: '4px'
-                }}
-              >
-                Use Offline Demo Mode
+              <button type="button" className="auth-notice-action" onClick={() => onToggleOfflineMode(true)}>
+                Use offline demo
               </button>
             )}
           </div>
         )}
 
-        {isOfflineMode && (
-          <div style={{
-            marginBottom: '1.25rem',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '6px',
-            background: 'rgba(245, 158, 11, 0.15)',
-            border: '1px solid rgba(245, 158, 11, 0.3)',
-            color: '#f59e0b',
-            padding: '0.75rem',
-            borderRadius: '6px'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: '600', fontSize: '0.85rem' }}>
-              <AlertTriangle size={16} />
-              <span>Offline Demo Mode Active</span>
-            </div>
-            <p style={{ margin: 0, fontSize: '0.75rem', color: '#475569', lineHeight: '1.4' }}>
-              Using mock local storage database. To connect to your server, disable offline mode.
+                {isOfflineMode && (
+          <div className="auth-notice">
+            <p className="auth-notice-title">
+              <span className="auth-notice-dot" />
+              Offline demo
+            </p>
+            <p className="auth-notice-text">
+              You're browsing with local mock data. Reconnect to use your real media library.
             </p>
             {onToggleOfflineMode && (
-              <button
-                type="button"
-                onClick={() => onToggleOfflineMode(false)}
-                style={{
-                  background: '#f1f5f9',
-                  border: '1px solid #e2e8f0',
-                  color: '#1a1a1a',
-                  padding: '4px 8px',
-                  borderRadius: '4px',
-                  fontSize: '0.75rem',
-                  cursor: 'pointer',
-                  fontWeight: '500',
-                  alignSelf: 'flex-start',
-                  marginTop: '4px'
-                }}
-              >
-                Try Reconnecting
+              <button type="button" className="auth-notice-action" onClick={() => onToggleOfflineMode(false)}>
+                Try reconnecting
               </button>
             )}
           </div>

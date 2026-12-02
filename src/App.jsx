@@ -1257,7 +1257,7 @@ export default function App() {
                 gap: '4px',
                 whiteSpace: 'nowrap'
               }}>
-                ⚠️ Demo Mode
+                Demo
               </span>
             )}
             {!isOfflineMode && backendReachable === false && (
@@ -1275,7 +1275,7 @@ export default function App() {
                 gap: '4px',
                 whiteSpace: 'nowrap'
               }}>
-                ❌ Server Offline
+                Server Offline
               </span>
             )}
           </div>
@@ -1284,29 +1284,29 @@ export default function App() {
               <div className="user-profile-badge">
                 <User size={14} style={{ color: 'var(--accent-secondary)', filter: 'drop-shadow(0 0 4px var(--accent-secondary))' }} />
                 <span>{session.username}</span>
-                <button className="logout-btn" title="Log Out" onClick={handleClearSession}>
+                <button className="logout-btn" aria-label="Log out" title="Log Out" onClick={handleClearSession}>
                   <LogOut size={14} />
                   <span>Log Out</span>
                 </button>
               </div>
             )}
             {session.isAdmin && (
-              <button className="header-btn" title="Admin Dashboard" onClick={() => setShowAdmin(true)}>
+              <button className="header-btn" aria-label="Open admin dashboard" title="Admin Dashboard" onClick={() => setShowAdmin(true)}>
                 <HardDrive size={16} />
                 <span>Admin</span>
               </button>
             )}
             {session.isAdmin && (
-              <button className={`header-btn ${showDebug ? 'active' : ''}`} title="Toggle Debug Logs" onClick={() => setShowDebug(!showDebug)}>
+              <button className={`header-btn ${showDebug ? 'active' : ''}`} aria-label="Toggle debug logs" title="Toggle Debug Logs" onClick={() => setShowDebug(!showDebug)}>
                 <FileText size={16} />
                 <span>Debug</span>
               </button>
             )}
-            <button className="header-btn" title="Toggle Stream History" onClick={() => setShowHistory(!showHistory)}>
+            <button className="header-btn" aria-label="Toggle stream history" title="Toggle Stream History" onClick={() => setShowHistory(!showHistory)}>
               <Info size={16} />
               <span>History</span>
             </button>
-            <button className="header-btn" title="Open Settings" onClick={() => setShowSettings(true)}>
+            <button className="header-btn" aria-label="Open settings" title="Open Settings" onClick={() => setShowSettings(true)}>
               <Settings size={16} />
               <span>Settings</span>
             </button>
@@ -1319,6 +1319,7 @@ export default function App() {
         <main className="player-panel">
           {/* Form parser card */}
           <section className={`input-card glass-panel ${dragOver ? 'drag-over' : ''}`}>
+            <p className="eyebrow">Cloud · Torrent · Local</p>
             <h2>Stream anything, from anywhere</h2>
             <p className="subtitle">Paste a public Google Drive, OneDrive link, or Torrent Magnet below to play instantly.</p>
 
@@ -1357,7 +1358,7 @@ export default function App() {
                   <span>{
                     detectedService === 'google' ? 'Google Drive' :
                       detectedService === 'onedrive' ? 'OneDrive' :
-                        detectedService === 'torrent' ? 'BitTorrent Magnet' : 'Local File'
+                        detectedService === 'torrent' ? 'BitTorrent Magnet' : detectedService === 'direct' ? 'Direct Video' : 'Local File'
                   } detected</span>
                 </div>
               )}
@@ -1424,7 +1425,7 @@ export default function App() {
       <dialog
         ref={settingsDialogRef}
         id="settings-dialog"
-        className="glass-dialog admin-dialog"
+        className="glass-dialog settings-dialog"
         onClose={() => setShowSettings(false)}
       >
         <div className="dialog-header" style={{ padding: '1.25rem 1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1444,7 +1445,7 @@ export default function App() {
 
         <div className="dialog-body admin-dialog-body" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
           <div className="auth-input-group" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-            <label htmlFor="settings-client-id" style={{ fontSize: '0.85rem', color: '#475569', fontWeight: '500' }}>Google OAuth Client ID</label>
+            <label htmlFor="settings-client-id" style={{ fontSize: '0.85rem', color: 'var(--muted)', fontWeight: '500' }}>Google OAuth Client ID</label>
             <input
               type="text"
               id="settings-client-id"
@@ -1454,8 +1455,8 @@ export default function App() {
                 googleAuth.setClientId(e.target.value.trim());
               }}
               style={{
-                background: '#f8f9fa',
-                border: '1px solid #e2e8f0',
+                background: 'var(--paper)',
+                border: '1px solid var(--line)',
                 borderRadius: '6px',
                 padding: '0.5rem 0.75rem',
                 color: '#1a1a1a',
@@ -1464,12 +1465,12 @@ export default function App() {
                 boxSizing: 'border-box'
               }}
             />
-            <p style={{ fontSize: '0.72rem', color: '#94a3b8', margin: '0.25rem 0 0 0', lineHeight: '1.4' }}>
+            <p style={{ fontSize: '0.72rem', color: 'var(--muted)', margin: '0.25rem 0 0 0', lineHeight: '1.4' }}>
               Configure a Google OAuth Client ID to bypass download quotas on private Google Drive files. The client ID is stored locally in your browser.
             </p>
           </div>
 
-          <div className="auth-input-group" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '0.75rem', background: '#f8f9fa', padding: '0.75rem', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
+          <div className="auth-input-group" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '0.75rem', background: 'var(--paper)', padding: '0.75rem', borderRadius: '6px', border: '1px solid var(--line)' }}>
             <input
               type="checkbox"
               id="settings-offline-mode"
@@ -1494,13 +1495,13 @@ export default function App() {
             />
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
               <label htmlFor="settings-offline-mode" style={{ fontSize: '0.85rem', color: '#1a1a1a', fontWeight: '500', cursor: 'pointer', margin: 0 }}>Offline Demo Mode</label>
-              <span style={{ fontSize: '0.7rem', color: '#94a3b8', lineHeight: '1.3' }}>
+              <span style={{ fontSize: '0.7rem', color: 'var(--muted)', lineHeight: '1.3' }}>
                 Use mock browser storage instead of the Express backend database. Helpful for static previews.
               </span>
             </div>
           </div>
 
-          <div className="auth-input-group" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '0.75rem', background: '#f8f9fa', padding: '0.75rem', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
+          <div className="auth-input-group" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '0.75rem', background: 'var(--paper)', padding: '0.75rem', borderRadius: '6px', border: '1px solid var(--line)' }}>
             <input
               type="checkbox"
               id="settings-disable-fx"
@@ -1525,14 +1526,14 @@ export default function App() {
             />
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
               <label htmlFor="settings-disable-fx" style={{ fontSize: '0.85rem', color: '#1a1a1a', fontWeight: '500', cursor: 'pointer', margin: 0 }}>Disable Visual Effects (TV Mode)</label>
-              <span style={{ fontSize: '0.7rem', color: '#94a3b8', lineHeight: '1.3' }}>
+              <span style={{ fontSize: '0.7rem', color: 'var(--muted)', lineHeight: '1.3' }}>
                 Disables the ambient cinema glow and canvas waveform animations. Highly recommended for low-RAM devices and TV browsers.
               </span>
             </div>
           </div>
 
           <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '1.25rem', marginTop: '0.5rem' }}>
-            <h4 style={{ margin: '0 0 0.5rem 0', color: '#ef4444', fontSize: '0.85rem', fontWeight: '600' }}>Danger Zone</h4>
+            <h4 className="dialog-danger-label">Danger Zone</h4>
             <button
               onClick={() => {
                 if (window.confirm('This will wipe all local users, stream history, and settings. Are you sure?')) {

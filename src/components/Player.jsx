@@ -1759,7 +1759,7 @@ export default function Player({
     <section 
       ref={playerRef}
       id="player-container" 
-      className={`player-container glass-panel aspect-ratio-container ${isTheater ? 'theater' : ''}`}
+      className={`player-container glass-panel aspect-ratio-container ${showPlaceholder && !videoError ? 'is-empty' : ''} ${isTheater ? 'theater' : ''}`}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       onClick={handlePlayerTap}

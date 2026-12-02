@@ -166,6 +166,11 @@ export default function HistorySidebar({
           </div>
         )}
       </div>
+
+      <div className="sidebar-footnote">
+        <span className="sidebar-footnote-dot" />
+        Saved on this device
+      </div>
     </aside>
   );
 }
