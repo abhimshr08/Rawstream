@@ -49,7 +49,7 @@ export default function App() {
     const hostname = window.location.hostname;
     
     if (isStaticHost) {
-      return 'https://maverick9876-rawstream.hf.space';
+      return 'https://rawstream-backend.onrender.com';
     }
     
     // For local dev server running on a different port than Express backend (which defaults to 3000)
