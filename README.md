@@ -11,7 +11,7 @@ pinned: false
 # 🎥 RawStream — Premium Cloud Media Player
 
 [![Deploy to GitHub Pages](https://github.com/abhimshr08/Rawstream/actions/workflows/deploy.yml/badge.svg)](https://github.com/abhimshr08/Rawstream/actions/workflows/deploy.yml)
-[![Sync to Hugging Face Hub](https://github.com/abhimshr08/Rawstream/actions/workflows/hf_sync.yml/badge.svg)](https://github.com/abhimshr08/Rawstream/actions/workflows/hf_sync.yml)
+
 [![React Version](https://img.shields.io/badge/React-19.2-blue.svg?logo=react)](https://react.dev/)
 [![Vite Version](https://img.shields.io/badge/Vite-5.0-6474f2.svg?logo=vite)](https://vite.dev/)
 
@@ -25,8 +25,8 @@ It utilizes a high-performance backend transcoding proxy powered by **WebTorrent
 
 *   **Primary Web Application (Frontend)**: [https://abhimshr08.github.io/Rawstream/](https://abhimshr08.github.io/Rawstream/)
     *   *Hosted on GitHub Pages.* This static client features a responsive glassmorphic interface and automatically connects directly to the backend transcoding space without requiring manual connection configuration.
-*   **Transcoding & Streaming Server (Backend)**: `https://maverick9876-rawstream.hf.space`
-    *   *Hosted on Hugging Face Spaces (Docker).* Serves as the primary cloud proxy executing FFmpeg video transcoding, stream resolution, and WebTorrent operations.
+*   **Transcoding & Streaming Server (Backend)**: `https://rawstream-backend.onrender.com`
+    *   *Hosted on Render Free tier.* Serves as the primary cloud proxy executing FFmpeg video transcoding, stream resolution, and WebTorrent operations.
 
 ---
 

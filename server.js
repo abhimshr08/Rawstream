@@ -1106,7 +1106,7 @@ app.get('/api/probe', async (req, res) => {
   const isLocal = resolvedUrl.startsWith('/');
   if (!isLocal) {
     const reqHost = (req.headers.host || '').split(':')[0].toLowerCase();
-    const allowed = ['drive.google.com','googlevideo.com','api.onedrive.com','onedrive.live.com','1drv.ms','localhost','127.0.0.1','hf.space','hf.co','github.io', reqHost];
+    const allowed = ['drive.google.com','googlevideo.com','api.onedrive.com','onedrive.live.com','1drv.ms','localhost','127.0.0.1','github.io', reqHost];
     try {
       const host = new URL(resolvedUrl).hostname.toLowerCase();
       if (!allowed.some(d => d && (host === d || host.endsWith('.' + d)))) {
@@ -1229,7 +1229,7 @@ app.get('/api/stream', async (req, res) => {
   const isLocal = resolvedUrl.startsWith('/') || resolvedUrl.includes(`127.0.0.1:${PORT}`) || resolvedUrl.includes('localhost');
   if (!isLocal) {
     const reqHost = (req.headers.host || '').split(':')[0].toLowerCase();
-    const allowed = ['drive.google.com','googlevideo.com','api.onedrive.com','onedrive.live.com','1drv.ms','localhost','127.0.0.1','hf.space','hf.co','github.io', reqHost];
+    const allowed = ['drive.google.com','googlevideo.com','api.onedrive.com','onedrive.live.com','1drv.ms','localhost','127.0.0.1','github.io', reqHost];
     try {
       const host = new URL(resolvedUrl).hostname.toLowerCase();
       if (!allowed.some(d => d && (host === d || host.endsWith('.' + d)))) {
@@ -1753,127 +1753,53 @@ const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
 // Sessions persist for 30 days after login (regardless of activity)
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-// HF Hub persistence: sync critical data files to the Space repo so they survive rebuilds
-const HF_TOKEN = process.env.HF_TOKEN || '';
-const DATASET_REPO = process.env.DATASET_REPO || 'Maverick9876/rawstream-data';
-const HF_PERSIST_FILES = ['users.json', 'sessions.json', 'history.json'];
+// Data persistence uses only local files. No HF dependency — the app functions
+// Data persistence uses local files only — no HF dependency
+const DataPersistEnabled = false; // keep false; no remote fetch or upload is performed
 
-async function hfUploadFile(filename, content) {
-  if (!HF_TOKEN) return;
-  try {
-    const base64Content = Buffer.from(content, 'utf8').toString('base64');
-    const resp = await fetch(
-      `https://huggingface.co/api/datasets/${DATASET_REPO}/commit/main`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${HF_TOKEN}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          summary: `Sync ${filename}`,
-          operations: [
-            {
-              operation: 'addOrUpdate',
-              path: filename,
-              content: base64Content
-            }
-          ]
-        })
-      }
-    );
-    if (resp.ok) {
-      console.log(`[HF Persist] Uploaded ${filename} to dataset`);
-    } else {
-      const errText = await resp.text();
-      console.warn(`[HF Persist] Dataset upload failed (${resp.status}): ${errText}`);
-    }
-  } catch (e) {
-    console.error(`[HF Persist] Dataset upload exception:`, e.message);
-  }
+async function uploadFile(filename, content) {
+  if (!DataPersistEnabled) return;
 }
 
-async function hfDownloadFile(filename) {
-  if (!HF_TOKEN) return null;
-  try {
-    const resp = await fetch(
-      `https://huggingface.co/datasets/${DATASET_REPO}/raw/main/${filename}`,
-      { headers: { 'Authorization': `Bearer ${HF_TOKEN}` } }
-    );
-    if (resp.ok) {
-      const text = await resp.text();
-      // Validate it's valid JSON
-      JSON.parse(text);
-      console.log(`[HF Persist] Downloaded ${filename} from dataset (${text.length} bytes)`);
-      return text;
-    }
-  } catch (e) {
-    // File doesn't exist in dataset repo yet or parse error
-  }
-  return null;
+async function downloadFile(filename) {
+  return null; // no remote download
 }
 
-// Debounce HF uploads to avoid spamming the API on rapid writes
-const _hfUploadTimers = {};
-function scheduleHfUpload(filename, content) {
-  if (_hfUploadTimers[filename]) clearTimeout(_hfUploadTimers[filename]);
-  _hfUploadTimers[filename] = setTimeout(() => {
-    hfUploadFile(filename, content);
-  }, 5000); // 5s debounce
+// Debounce uploads to avoid spamming writes on rapid edits
+const _uploadTimers = {};
+function scheduleUpload(filename, content) {
+  if (_uploadTimers[filename]) clearTimeout(_uploadTimers[filename]);
+  _uploadTimers[filename] = setTimeout(() => {
+    uploadFile(filename, content);
+  }, 5000); // 5s debounce, no-op when disabled
 }
 
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-// Initialize data files: restore from HF repo if local files are empty/missing
-// ALWAYS download remote data and merge with local to prevent data loss across restarts
+// Initialize data files: keep only local data. No remote fetch or merge —
+// local files persist across restarts regardless of any backend availability.
 async function initDataFiles() {
-  for (const filename of HF_PERSIST_FILES) {
+  for (const filename of ['users.json', 'sessions.json', 'history.json']) {
     const localPath = path.join(DATA_DIR, filename);
     
-    // Try to download remote data (best-effort — HF may be locked/unavailable)
-    let remoteData = {};
-    try {
-      const remoteContent = await hfDownloadFile(filename);
-      if (remoteContent) {
-        remoteData = JSON.parse(remoteContent);
-      }
-    } catch (e) {
-      console.log(`[HF Persist] Remote ${filename} unavailable (HF may be locked), keeping local data only`);
-    }
-    
-    // Load local data if it exists — this is the fallback when HF is down
+    // Load existing local data if present
     let localData = {};
     if (fs.existsSync(localPath)) {
       try { localData = JSON.parse(fs.readFileSync(localPath, 'utf8')); } catch (e) {}
     }
     
-    // If we have local data, keep it; only overwrite if remote has MORE entries
-    // This prevents wiping local data when HF account is locked/empty
-    if (Object.keys(localData).length > 0) {
-      // Keep local data; optionally merge remote if remote has more entries
-      if (Object.keys(remoteData).length > Object.keys(localData).length) {
-        const merged = { ...remoteData, ...localData };
-        fs.writeFileSync(localPath, JSON.stringify(merged, null, 2));
-        console.log(`[HF Persist] Updated ${filename} from HF repo (${Object.keys(remoteData).length} remote > ${Object.keys(localData).length} local)`);
-      } else {
-        console.log(`[HF Persist] Kept local ${filename} (${Object.keys(localData).length} entries, remote has ${Object.keys(remoteData).length})`);
-      }
-    } else if (Object.keys(remoteData).length > 0) {
-      // No local data but remote has data — restore from remote
-      fs.writeFileSync(localPath, JSON.stringify(remoteData, null, 2));
-      console.log(`[HF Persist] Restored ${filename} from HF repo (remote only, ${Object.keys(remoteData).length} entries)`);
-    } else {
-      // Neither has data — create empty file (preserves structure without losing anything)
+    // Always preserve local data — never overwrite with empty or remote data
+    // unless the local file is completely missing
+    if (!fs.existsSync(localPath)) {
       fs.writeFileSync(localPath, JSON.stringify({}));
-      console.log(`[HF Persist] Created empty ${filename} (no remote or local data)`);
     }
   }
 }
 
 // Perform blocking data file restore on boot BEFORE user operations
-await initDataFiles().catch(e => console.error('[HF Persist] Init error:', e.message));
+await initDataFiles().catch(e => console.error('Init error:', e.message));
 
 // Session persistence helpers
 function loadPersistedSessions() {
@@ -1892,7 +1818,7 @@ function saveSessions() {
     }
     const content = JSON.stringify(obj, null, 2);
     fs.writeFileSync(SESSIONS_FILE, content);
-    scheduleHfUpload('sessions.json', content);
+    // local persist — no remote upload
   } catch (e) {
     console.error('[Sessions] Failed to persist sessions:', e.message);
   }
@@ -1990,53 +1916,7 @@ syncAdminUser();
 function getUsers() {
   try {
     return JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
-  } catch (e) {
-    return {};
-  }
-}
-
-function saveUsers(users) {
-  const content = JSON.stringify(users, null, 2);
-  fs.writeFileSync(USERS_FILE, content);
-  // Only upload to HF if we have actual user data (prevent uploading empty/admin-only over a full dataset)
-  const userCount = Object.keys(users).length;
-  if (userCount > 1) {
-    // Has real users beyond just admin — safe to upload
-    scheduleHfUpload('users.json', content);
-  } else if (userCount === 1) {
-    // Only admin exists — check if remote has more users before overwriting
-    hfDownloadFile('users.json').then(remote => {
-      if (remote) {
-        try {
-          const remoteUsers = JSON.parse(remote);
-          if (Object.keys(remoteUsers).length <= 1) {
-            // Remote also only has admin or empty — safe to upload
-            scheduleHfUpload('users.json', content);
-          } else {
-            console.log(`[HF Persist] Skipping users.json upload: local has ${userCount} user(s) but remote has ${Object.keys(remoteUsers).length}`);
-          }
-        } catch (e) {
-          scheduleHfUpload('users.json', content);
-        }
-      } else {
-        scheduleHfUpload('users.json', content);
-      }
-    }).catch(() => scheduleHfUpload('users.json', content));
-  }
-}
-
-function getHistories() {
-  try {
-    return JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8'));
-  } catch (e) {
-    return {};
-  }
-}
-
-function saveHistories(histories) {
-  const content = JSON.stringify(histories, null, 2);
-  fs.writeFileSync(HISTORY_FILE, content);
-  scheduleHfUpload('history.json', content);
+  // Local persist only — no remote HF upload
 }
 
 function authenticateToken(req) {

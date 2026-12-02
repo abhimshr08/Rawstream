@@ -33,6 +33,7 @@ html {
 body {
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
   background-color: var(--bg-primary);
+  background-image: none;
   color: var(--text-main);
   min-height: 100vh;
   overflow-x: hidden;
