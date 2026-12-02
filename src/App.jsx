@@ -1418,6 +1418,7 @@ export default function App() {
           onRename={editHistoryItemTitle}
           onDelete={deleteHistoryItem}
           onClearAll={clearAllHistory}
+          isOfflineMode={isOfflineMode || !!session.token?.startsWith('mock-token-')}
         />
       </div>
 

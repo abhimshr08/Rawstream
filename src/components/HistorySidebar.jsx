@@ -8,7 +8,8 @@ export default function HistorySidebar({
   onLoadStream,
   onRename,
   onDelete,
-  onClearAll
+  onClearAll,
+  isOfflineMode
 }) {
   const [editingId, setEditingId] = useState(null);
   const [editTitle, setEditTitle] = useState('');
@@ -169,7 +170,7 @@ export default function HistorySidebar({
 
       <div className="sidebar-footnote">
         <span className="sidebar-footnote-dot" />
-        Saved on this device
+        {isOfflineMode ? 'Saved on this device' : 'Synced to your account'}
       </div>
     </aside>
   );
