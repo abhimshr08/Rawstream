@@ -76,7 +76,30 @@ It utilizes a high-performance backend transcoding proxy powered by **WebTorrent
     ```env
     ADMIN_USERNAME=owner
     ADMIN_PASSWORD=your_secure_password
+    # Optional: durable accounts and history (see below)
+    DATABASE_URL=postgresql://...
     ```
+
+### Durable accounts with Supabase
+
+Render Free containers have an ephemeral disk, so local JSON data disappears on
+restart or redeploy. Point RawStream at a Supabase Postgres database to keep
+accounts, sessions, and watch history permanently.
+
+1.  Create a project at [supabase.com](https://supabase.com).
+2.  In **Project Settings → Database → Connection string**, copy the **Session
+    pooler** URI (IPv4). Do not use the anon/public API key for this.
+3.  Replace the password placeholder in the URI.
+4.  In **Render → rawstream-backend → Environment**, add:
+    ```env
+    DATABASE_URL=postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres
+    ```
+5.  Redeploy the backend. On first boot RawStream creates
+    `rawstream_private.documents` and migrates any local data that still exists.
+
+Verify with `GET /api/health`: `"storage":"supabase"` and `"durable":true` mean
+accounts will survive backend restarts. `SUPABASE_DB_URL` is accepted as an
+alias for `DATABASE_URL`.
 
 ### Running Locally
 *   **Development Server (Vite + Dev Middleware):**

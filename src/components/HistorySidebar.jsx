@@ -9,7 +9,8 @@ export default function HistorySidebar({
   onRename,
   onDelete,
   onClearAll,
-  isOfflineMode
+  isOfflineMode,
+  storageMode
 }) {
   const [editingId, setEditingId] = useState(null);
   const [editTitle, setEditTitle] = useState('');
@@ -40,6 +41,15 @@ export default function HistorySidebar({
     const date = new Date(timestamp);
     return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   };
+
+  const storageLabel = isOfflineMode
+    ? 'Saved on this device'
+    : storageMode === 'supabase'
+      ? 'Synced to your account'
+      : storageMode === 'local'
+        ? 'Temporary server storage'
+        : 'Checking storage';
+  const storageWarning = !isOfflineMode && storageMode === 'local';
 
   return (
     <aside id="history-sidebar" className={`history-sidebar glass-panel ${show ? '' : 'collapsed'}`}>
@@ -169,8 +179,8 @@ export default function HistorySidebar({
       </div>
 
       <div className="sidebar-footnote">
-        <span className="sidebar-footnote-dot" />
-        {isOfflineMode ? 'Saved on this device' : 'Synced to your account'}
+        <span className={`sidebar-footnote-dot ${storageWarning ? 'warning' : ''}`} />
+        {storageLabel}
       </div>
     </aside>
   );

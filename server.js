@@ -17,6 +17,7 @@ import parseTorrent from 'parse-torrent';
 import fs from 'fs';
 import crypto from 'crypto';
 import { EventEmitter } from 'events';
+import { Pool } from 'pg';
 
 process.on('uncaughtException', (err) => {
   console.error('[Uncaught Exception]:', err.message, err.stack);
@@ -1744,70 +1745,194 @@ app.get('/api/torrent/stream', async (req, res) => {
 });
 
 // ─── User Database & History Manager ──────────────────────────────────────────
-// Use HF persistent /data volume if available, otherwise fallback to local ./data
+// Local JSON files are the fast path. When DATABASE_URL points at Supabase
+// Postgres, the same documents are mirrored to a durable table and restored on
+// boot, so Render restarts no longer wipe accounts or sessions.
 const DATA_DIR = fs.existsSync('/data') ? '/data/rawstream' : path.join(process.cwd(), 'data');
-const USERS_FILE = path.join(DATA_DIR, 'users.json');
-const HISTORY_FILE = path.join(DATA_DIR, 'history.json');
-const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
+const STORE_DOCUMENTS = ['users.json', 'sessions.json', 'history.json'];
 
 // Sessions persist for 30 days after login (regardless of activity)
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-// Data persistence uses only local files. No HF dependency — the app functions
-// Data persistence uses local files only — no HF dependency
-const DataPersistEnabled = false; // keep false; no remote fetch or upload is performed
+// Supabase (or any Postgres) connection. Never expose this value to the browser.
+const DATABASE_URL = (process.env.DATABASE_URL || process.env.SUPABASE_DB_URL || '').trim();
+const DB = {
+  configured: Boolean(DATABASE_URL),
+  connected: false,
+  lastError: null
+};
+let dbPool = null;
 
-async function uploadFile(filename, content) {
-  if (!DataPersistEnabled) return;
-}
-
-async function downloadFile(filename) {
-  return null; // no remote download
-}
-
-// Debounce uploads to avoid spamming writes on rapid edits
-const _uploadTimers = {};
-function scheduleUpload(filename, content) {
-  if (_uploadTimers[filename]) clearTimeout(_uploadTimers[filename]);
-  _uploadTimers[filename] = setTimeout(() => {
-    uploadFile(filename, content);
-  }, 5000); // 5s debounce, no-op when disabled
+if (DATABASE_URL) {
+  let isLocalDatabase = false;
+  try {
+    const host = new URL(DATABASE_URL).hostname;
+    isLocalDatabase = ['localhost', '127.0.0.1', '::1'].includes(host);
+  } catch (e) {
+    console.warn('[Storage] DATABASE_URL is not a valid URL:', e.message);
+  }
+  dbPool = new Pool({
+    connectionString: DATABASE_URL,
+    max: 3,
+    connectionTimeoutMillis: 5000,
+    idleTimeoutMillis: 30000,
+    application_name: 'rawstream',
+    ssl: isLocalDatabase ? undefined : { rejectUnauthorized: false }
+  });
+  dbPool.on('error', (err) => {
+    DB.connected = false;
+    DB.lastError = err.message;
+    console.error('[Storage] Postgres pool error:', err.message);
+  });
 }
 
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-// Initialize data files: keep only local data. No remote fetch or merge —
-// local files persist across restarts regardless of any backend availability.
-async function initDataFiles() {
-  for (const filename of ['users.json', 'sessions.json', 'history.json']) {
-    const localPath = path.join(DATA_DIR, filename);
-    
-    // Load existing local data if present
-    let localData = {};
-    if (fs.existsSync(localPath)) {
-      try { localData = JSON.parse(fs.readFileSync(localPath, 'utf8')); } catch (e) {}
-    }
-    
-    // Always preserve local data — never overwrite with empty or remote data
-    // unless the local file is completely missing
-    if (!fs.existsSync(localPath)) {
-      fs.writeFileSync(localPath, JSON.stringify({}));
-    }
+for (const filename of STORE_DOCUMENTS) {
+  const localPath = path.join(DATA_DIR, filename);
+  if (!fs.existsSync(localPath)) {
+    fs.writeFileSync(localPath, '{}');
   }
 }
 
-// Perform blocking data file restore on boot BEFORE user operations
-await initDataFiles().catch(e => console.error('Init error:', e.message));
-
-// Session persistence helpers
-function loadPersistedSessions() {
+function readJsonFile(filename, fallback = {}) {
   try {
-    return JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(path.join(DATA_DIR, filename), 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : fallback;
   } catch (e) {
-    return {};
+    return fallback;
   }
+}
+
+function writeJsonFile(filename, value) {
+  fs.writeFileSync(path.join(DATA_DIR, filename), JSON.stringify(value, null, 2));
+}
+
+async function ensureDatabaseSchema() {
+  // Keep these documents out of Supabase's public schema so the anon Data API
+  // key can never read password hashes or session tokens.
+  await dbPool.query('CREATE SCHEMA IF NOT EXISTS rawstream_private');
+  await dbPool.query(`
+    CREATE TABLE IF NOT EXISTS rawstream_private.documents (
+      key TEXT PRIMARY KEY,
+      content JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `);
+  await dbPool.query('REVOKE ALL ON SCHEMA rawstream_private FROM PUBLIC');
+  await dbPool.query('REVOKE ALL ON TABLE rawstream_private.documents FROM PUBLIC');
+}
+
+async function upsertDocument(key, content) {
+  await dbPool.query(
+    `INSERT INTO rawstream_private.documents (key, content, updated_at)
+     VALUES ($1, $2::jsonb, now())
+     ON CONFLICT (key) DO UPDATE
+       SET content = EXCLUDED.content, updated_at = now()`,
+    [key, typeof content === 'string' ? content : JSON.stringify(content)]
+  );
+}
+
+async function initDatabase() {
+  if (!dbPool) {
+    console.log('[Storage] DATABASE_URL not set — accounts are local to this container only.');
+    return;
+  }
+
+  let lastError = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      await ensureDatabaseSchema();
+      const { rows } = await dbPool.query('SELECT key, content FROM rawstream_private.documents');
+      const remote = new Map(rows.map(row => [row.key, row.content]));
+      let restored = 0;
+      let migrated = 0;
+
+      for (const filename of STORE_DOCUMENTS) {
+        const localPath = path.join(DATA_DIR, filename);
+        if (remote.has(filename)) {
+          const content = remote.get(filename);
+          if (content && typeof content === 'object') {
+            fs.writeFileSync(localPath, JSON.stringify(content, null, 2));
+            restored++;
+          }
+        } else {
+          // First deploy with a database: seed it from whatever local data exists.
+          await upsertDocument(filename, readJsonFile(filename, {}));
+          migrated++;
+        }
+      }
+
+      DB.connected = true;
+      DB.lastError = null;
+      console.log(`[Storage] Supabase connected — restored ${restored} document(s), migrated ${migrated}.`);
+      return;
+    } catch (err) {
+      lastError = err;
+      console.warn(`[Storage] Supabase connection attempt ${attempt}/3 failed: ${err.message}`);
+      if (attempt < 3) {
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+    }
+  }
+
+  DB.connected = false;
+  DB.lastError = lastError?.message || 'Unknown database error';
+  console.error('[Storage] Supabase unavailable — falling back to local files. Accounts will not survive a restart until the database reconnects.');
+}
+
+await initDatabase();
+
+// Serialize writes per document so an older save can never overwrite a newer one.
+const dbWriteChains = new Map();
+function queueDocumentWrite(filename, content) {
+  if (!dbPool) return Promise.resolve(false);
+  const previous = dbWriteChains.get(filename) || Promise.resolve();
+  const next = previous.then(async () => {
+    try {
+      await upsertDocument(filename, content);
+      DB.connected = true;
+      DB.lastError = null;
+      return true;
+    } catch (err) {
+      DB.connected = false;
+      DB.lastError = err.message;
+      console.error(`[Storage] Failed to persist ${filename} to Postgres:`, err.message);
+      return false;
+    }
+  });
+  dbWriteChains.set(filename, next);
+  return next;
+}
+
+function saveUsers(users) {
+  writeJsonFile('users.json', users);
+  return queueDocumentWrite('users.json', users);
+}
+
+let _historyWriteTimer = null;
+function saveHistories(histories, { immediate = false } = {}) {
+  writeJsonFile('history.json', histories);
+  if (!dbPool) return Promise.resolve(false);
+  if (_historyWriteTimer) {
+    clearTimeout(_historyWriteTimer);
+    _historyWriteTimer = null;
+  }
+  if (immediate) {
+    return queueDocumentWrite('history.json', histories);
+  }
+  // History progress updates are frequent; collapse them into one remote write.
+  _historyWriteTimer = setTimeout(() => {
+    _historyWriteTimer = null;
+    void queueDocumentWrite('history.json', histories);
+  }, 600);
+  return Promise.resolve(false);
+}
+
+function loadPersistedSessions() {
+  return readJsonFile('sessions.json', {});
 }
 
 function saveSessions() {
@@ -1816,11 +1941,11 @@ function saveSessions() {
     for (const [token, session] of activeSessions.entries()) {
       obj[token] = session;
     }
-    const content = JSON.stringify(obj, null, 2);
-    fs.writeFileSync(SESSIONS_FILE, content);
-    // local persist — no remote upload
+    writeJsonFile('sessions.json', obj);
+    return queueDocumentWrite('sessions.json', obj);
   } catch (e) {
     console.error('[Sessions] Failed to persist sessions:', e.message);
+    return Promise.resolve(false);
   }
 }
 
@@ -1835,7 +1960,7 @@ function evictExpiredSessions() {
   }
   if (evicted > 0) {
     console.log(`[Sessions] Evicted ${evicted} expired session(s).`);
-    saveSessions();
+    void saveSessions();
   }
 }
 
@@ -1852,7 +1977,7 @@ const activeSessions = new Map(); // key: sessionToken, value: { username, isAdm
     }
   }
   if (loaded > 0) {
-    console.log(`[Sessions] Restored ${loaded} active session(s) from disk.`);
+    console.log(`[Sessions] Restored ${loaded} active session(s) from ${DB.connected ? 'Supabase' : 'disk'}.`);
   }
 }
 
@@ -1884,21 +2009,29 @@ function verifyPassword(user, password) {
       delete user.password;
       const users = getUsers();
       users[user.username] = user;
-      saveUsers(users);
+      void saveUsers(users);
       return true;
     }
   }
   return false;
 }
 
-function syncAdminUser() {
+function getUsers() {
+  return readJsonFile('users.json', {});
+}
+
+function getHistories() {
+  return readJsonFile('history.json', {});
+}
+
+async function syncAdminUser() {
   const adminUsername = (process.env.ADMIN_USERNAME || 'admin').trim();
   const adminPassword = (process.env.ADMIN_PASSWORD || 'admin').trim();
-  
+
   const users = getUsers();
   const salt = crypto.randomBytes(16).toString('hex');
   const passwordHash = crypto.createHash('sha256').update(adminPassword + salt).digest('hex');
-  
+
   users[adminUsername] = {
     username: adminUsername,
     salt: salt,
@@ -1906,18 +2039,12 @@ function syncAdminUser() {
     isAdmin: true,
     createdAt: users[adminUsername]?.createdAt || Date.now()
   };
-  saveUsers(users);
+  await saveUsers(users);
   console.log(`[AdminSync] Admin user "${adminUsername}" synchronized successfully.`);
 }
 
 // Perform initial sync of admin user
-syncAdminUser();
-
-function getUsers() {
-  try {
-    return JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
-  // Local persist only — no remote HF upload
-}
+await syncAdminUser();
 
 function authenticateToken(req) {
   const customHeader = req.headers['x-auth-token'];
@@ -1984,7 +2111,7 @@ app.post('/api/auth/register', async (req, res) => {
       createdAt: Date.now(),
       isAdmin: false
     };
-    saveUsers(users);
+    await saveUsers(users);
 
     const token = crypto.randomBytes(32).toString('hex');
     activeSessions.set(token, {
@@ -1992,7 +2119,7 @@ app.post('/api/auth/register', async (req, res) => {
       isAdmin: false,
       loginTime: Date.now()
     });
-    saveSessions();
+    await saveSessions();
 
     res.json({ success: true, token, username: cleanUsername, isAdmin: false });
   } catch (err) {
@@ -2027,7 +2154,7 @@ app.post('/api/auth/login', async (req, res) => {
       isAdmin: !!user.isAdmin,
       loginTime: Date.now()
     });
-    saveSessions();
+    await saveSessions();
 
     res.json({ success: true, token, username: user.username, isAdmin: !!user.isAdmin });
   } catch (err) {
@@ -2035,14 +2162,14 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-app.post('/api/auth/logout', (req, res) => {
+app.post('/api/auth/logout', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Access-Control-Allow-Origin', '*');
   const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
+  const token = req.headers['x-auth-token'] || (authHeader && authHeader.split(' ')[1]);
   if (token) {
     activeSessions.delete(token);
-    saveSessions();
+    await saveSessions();
   }
   res.json({ success: true });
 });
@@ -2171,7 +2298,7 @@ app.delete('/api/admin/torrents/:infoHash', (req, res) => {
   });
 });
 
-app.delete('/api/admin/users/:username', (req, res) => {
+app.delete('/api/admin/users/:username', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Access-Control-Allow-Origin', '*');
   const adminSession = authenticateAdmin(req);
@@ -2195,18 +2322,18 @@ app.delete('/api/admin/users/:username', (req, res) => {
   }
 
   delete users[targetUser];
-  saveUsers(users);
+  await saveUsers(users);
 
   const histories = getHistories();
   delete histories[targetUser];
-  saveHistories(histories);
+  await saveHistories(histories, { immediate: true });
 
   for (const [token, session] of activeSessions.entries()) {
     if (session.username.toLowerCase() === targetUser.toLowerCase()) {
       activeSessions.delete(token);
     }
   }
-  saveSessions();
+  await saveSessions();
 
   res.json({ success: true, message: `User ${targetUser} deleted successfully` });
 });
@@ -2278,7 +2405,7 @@ app.post('/api/history', async (req, res) => {
   }
 });
 
-app.delete('/api/history', (req, res) => {
+app.delete('/api/history', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Access-Control-Allow-Origin', '*');
   const username = authenticateToken(req);
@@ -2288,11 +2415,11 @@ app.delete('/api/history', (req, res) => {
   }
   const histories = getHistories();
   histories[username] = [];
-  saveHistories(histories);
+  await saveHistories(histories, { immediate: true });
   res.json([]);
 });
 
-app.delete('/api/history/:id', (req, res) => {
+app.delete('/api/history/:id', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Access-Control-Allow-Origin', '*');
   const username = authenticateToken(req);
@@ -2305,7 +2432,7 @@ app.delete('/api/history/:id', (req, res) => {
   let userHistory = histories[username] || [];
   userHistory = userHistory.filter(item => item.id !== id);
   histories[username] = userHistory;
-  saveHistories(histories);
+  await saveHistories(histories, { immediate: true });
   res.json(userHistory);
 });
 
@@ -2349,7 +2476,30 @@ app.put('/api/history/:id', async (req, res) => {
 // before Render injects env vars. This endpoint reads them at runtime instead.
 app.get('/api/config', (_req, res) => {
   res.json({
-    googleClientId: process.env.VITE_GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || ''
+    googleClientId: process.env.VITE_GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || '',
+    storage: DB.connected ? 'supabase' : 'local'
+  });
+});
+
+app.get('/api/health', async (_req, res) => {
+  let durable = DB.connected;
+  if (dbPool) {
+    try {
+      await dbPool.query('SELECT 1 FROM rawstream_private.documents LIMIT 1');
+      DB.connected = true;
+      DB.lastError = null;
+      durable = true;
+    } catch (err) {
+      DB.connected = false;
+      DB.lastError = err.message;
+      durable = false;
+    }
+  }
+  res.json({
+    ok: true,
+    storage: durable ? 'supabase' : 'local',
+    databaseConfigured: DB.configured,
+    durable
   });
 });
 

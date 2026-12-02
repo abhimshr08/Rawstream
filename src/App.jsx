@@ -69,6 +69,7 @@ export default function App() {
     return false;
   });
   const [backendReachable, setBackendReachable] = useState(null);
+  const [storageMode, setStorageMode] = useState(null);
 
   useEffect(() => {
     if (isOfflineMode) {
@@ -81,6 +82,8 @@ export default function App() {
         const res = await fetch(`${apiBaseUrl}/api/config`);
         const contentType = res.headers.get('content-type');
         if (res.ok && contentType && contentType.includes('application/json')) {
+          const config = await res.json();
+          setStorageMode(config.storage || null);
           setBackendReachable(true);
         } else {
           setBackendReachable(false);
@@ -1423,6 +1426,7 @@ export default function App() {
           onDelete={deleteHistoryItem}
           onClearAll={clearAllHistory}
           isOfflineMode={isOfflineMode || !!session.token?.startsWith('mock-token-')}
+          storageMode={storageMode}
         />
       </div>
 

@@ -14,5 +14,5 @@ jobs:
       - name: Ping Render to prevent sleep
         run: |
           STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
-            https://rawstream-backend.onrender.com)
+            https://rawstream-backend.onrender.com/api/health)
           echo "Render status: $STATUS"

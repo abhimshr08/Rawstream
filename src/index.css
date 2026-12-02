@@ -1061,6 +1061,9 @@ p { margin: 0 0 1rem; }
   border-radius: 50%;
   background: var(--muted);
 }
+.sidebar-footnote-dot.warning {
+  background: #b45309;
+}
 
 
 /* Shortcuts modal */
