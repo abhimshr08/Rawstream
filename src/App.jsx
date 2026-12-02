@@ -3,7 +3,7 @@ import './index.css';
 import {
   Folder, User, LogOut, HelpCircle, HardDrive,
   Trash2, X, Plus, Clipboard, FileText, AlertCircle,
-  CheckCircle2, Info, Play, Settings
+  CheckCircle2, Info, Play, Settings, History as HistoryIcon
 } from 'lucide-react';
 
 import Player from './components/Player';
@@ -1303,8 +1303,12 @@ export default function App() {
               </button>
             )}
             <button className="header-btn" aria-label="Toggle stream history" title="Toggle Stream History" onClick={() => setShowHistory(!showHistory)}>
-              <Info size={16} />
+              <HistoryIcon size={16} />
               <span>History</span>
+            </button>
+            <button className="header-btn help-header-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" onClick={() => setShowShortcuts(true)}>
+              <HelpCircle size={16} />
+              <span>Shortcuts</span>
             </button>
             <button className="header-btn" aria-label="Open settings" title="Open Settings" onClick={() => setShowSettings(true)}>
               <Settings size={16} />
@@ -1576,16 +1580,12 @@ export default function App() {
         onClear={() => setDebugLogs('[Logs cleared]')}
       />
 
-      {/* Help Modal trigger */}
-      <button className="help-btn" onClick={() => setShowShortcuts(true)} title="Shortcuts guide">
-        <HelpCircle size={20} />
-      </button>
-
       {/* Shortcuts modal dialog popup */}
       {showShortcuts && (
-        <dialog open className="shortcuts-dialog-modal glass-panel" style={{ display: 'flex', flexDirection: 'column' }}>
+        <div className="shortcuts-overlay" onClick={(e) => { if (e.target === e.currentTarget) setShowShortcuts(false); }}>
+        <div className="shortcuts-dialog-modal glass-panel" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title" style={{ display: 'flex', flexDirection: 'column' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.2rem' }}>
-            <h3 style={{ margin: 0, fontSize: '1.2rem', color: '#1a1a1a' }}>Keyboard Shortcuts</h3>
+            <h3 id="shortcuts-title" style={{ margin: 0, fontSize: '1.5rem' }}>Keyboard Shortcuts</h3>
             <button className="dialog-close-action" onClick={() => setShowShortcuts(false)} style={{ background: 'none', border: 'none', color: 'var(--text-dimmed)', cursor: 'pointer' }}>
               <X size={20} />
             </button>
@@ -1624,7 +1624,8 @@ export default function App() {
               <kbd className="kbd-key">T</kbd>
             </div>
           </div>
-        </dialog>
+        </div>
+        </div>
       )}
 
       {/* Auth Screen Overlay overlay */}

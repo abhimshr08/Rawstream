@@ -1061,3 +1061,48 @@ p { margin: 0 0 1rem; }
   border-radius: 50%;
   background: var(--muted);
 }
+
+
+/* Shortcuts modal */
+.shortcuts-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10001;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background: rgba(20, 20, 20, 0.32);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+.shortcuts-dialog-modal {
+  width: 100%;
+  max-width: 460px;
+  max-height: 85vh;
+  overflow-y: auto;
+  margin: 0;
+  padding: 1.75rem !important;
+  background: var(--surface) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: var(--radius-lg) !important;
+  color: var(--ink) !important;
+  box-shadow: var(--shadow-md) !important;
+}
+.shortcuts-dialog-modal h3 { font-family: var(--serif); font-weight: 400; }
+.shortcuts-dialog-modal .shortcuts-list > div { border-bottom: 1px solid var(--line); padding-bottom: 0.7rem; }
+.shortcuts-dialog-modal .shortcuts-list > div:last-child { border-bottom: none; padding-bottom: 0; }
+.shortcuts-dialog-modal .dialog-close-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--muted) !important;
+}
+.shortcuts-dialog-modal .dialog-close-action:hover { background: var(--accent-soft); color: var(--ink) !important; }
+
+@media (max-width: 900px) {
+  .help-header-btn { display: none !important; }
+}
