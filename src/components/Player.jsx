@@ -174,6 +174,7 @@ export default function Player({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isTheater, setIsTheater] = useState(false);
   const [useEmbed, setUseEmbed] = useState(false);
+  const [useWebtorEmbed, setUseWebtorEmbed] = useState(false); // Webtor.io fallback (free, handles HEVC/MKV/AC3)
   const [webtorrentLoaded, setWebtorrentLoaded] = useState(false);
   const isTvBrowser = typeof navigator !== 'undefined' && (
     /SmartTV|Tizen|WebOS|LG\sBrowser|LG\sTV|JioSphere|Jio\sSphere|JioPages|Jio\sPages|SamsungTV|SonyTV|AppleTV|Panasonic|Philips|Viera|Roku|Opera\sTV|NetCast|DuneHD|Vizio/i.test(navigator.userAgent)
@@ -774,10 +775,22 @@ export default function Player({
     }
   }, [mediaDuration]);
 
+  const getWebtorMagnetUri = () => {
+    if (!currentVideo?.originalUrl && !currentVideo?.id) return '';
+    let magnetUri = currentVideo.originalUrl?.startsWith('magnet:')
+      ? currentVideo.originalUrl
+      : `magnet:?xt=urn:btih:${currentVideo.id}`;
+    return ensureWebTorrentTrackers(magnetUri);
+  };
+
   const switchTorrentToWebtorFallback = (reason, toastMessage = 'Torrent stream buffering stalled.') => {
     logDebug(reason);
     addToast(toastMessage, 'warning');
-    setLoaderMessage('Buffering stream (searching for peers)...');
+    // Use free Webtor.io embed (server-side transcoding, handles HEVC/MKV/AC3, no Render CPU needed!)
+    logDebug('[Watchdog] Switching to Webtor.io embed fallback.');
+    setUseWebtorEmbed(true);
+    setIsBuffering(false);
+    setLoaderMessage('Streaming via Webtor...');
     clearTorrentWatchdog();
     clearServerTorrentWatchdog();
   };
@@ -1517,8 +1530,9 @@ export default function Player({
 
     // Reset embed state only if we switch to a different video
     if (!isSameVideo) {
-      logDebug(`[Player useEffect] Video changed. Resetting useEmbed to false.`);
+      logDebug(`[Player useEffect] Video changed. Resetting useEmbed and useWebtorEmbed to false.`);
       setUseEmbed(false);
+      setUseWebtorEmbed(false); // Reset Webtor fallback for new video
       resumePromptedKeyRef.current = null;
     }
     if (!isSameVideo || streamUrlChanged) {
@@ -2072,7 +2086,28 @@ export default function Player({
 
 
 
-      {(!isTorrent || torrentPlayerMode === 'p2p' || torrentPlayerMode === 'server') && !useEmbed && (
+      {/* Webtor.io embed fallback — free, server-side transcoding, handles HEVC/MKV/AC3 without our backend! */}
+      {useWebtorEmbed && isTorrent && !useEmbed && (
+        <div
+          id="webtor-player-container"
+          style={{ width: '100%', height: '100%', position: 'relative', background: '#000', borderRadius: '12px', overflow: 'hidden', zIndex: 10 }}
+        >
+          <div style={{ padding: '0.5rem 1rem', background: 'rgba(99,102,241,0.15)', borderBottom: '1px solid rgba(99,102,241,0.3)', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.75rem', color: '#a5b4fc' }}>
+            <span>⚡</span>
+            <span>Webtor Stream — free server-side transcoding (handles HEVC/MKV/AC3)</span>
+          </div>
+          <iframe
+            src={`https://webtor.io/embed?magnet=${encodeURIComponent(getWebtorMagnetUri())}&poster=`}
+            width="100%"
+            style={{ border: 'none', height: 'calc(100% - 30px)', display: 'block' }}
+            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+            allowFullScreen
+            title="Webtor Torrent Player"
+          />
+        </div>
+      )}
+
+      {(!isTorrent || torrentPlayerMode === 'p2p' || torrentPlayerMode === 'server') && !useEmbed && !useWebtorEmbed && (
         <video
           ref={videoRef}
           id="video-element"
