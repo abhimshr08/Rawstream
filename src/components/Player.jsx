@@ -946,8 +946,13 @@ export default function Player({
     if (!video || showPlaceholder) return;
     if (video.paused) {
       video.play().catch((err) => {
-        logDebug(`[Play Error] play() failed: ${err.name} - ${err.message}`);
-        addToast(`Play blocked: ${err.message || 'Check connection/sharing.'}`, 'error');
+        // "Play() was interrupted by a call to pause()" is a benign browser
+        // race condition from rapid toggle (double‑click space, quick play/pause).
+        // Do not surface it to the user — just log and stay quiet.
+        if (!err.message.includes('interrupted by a call to pause')) {
+          logDebug(`[Play Error] play() failed: ${err.name} - ${err.message}`);
+          addToast(`Play blocked: ${err.message || 'Check connection/sharing.'}`, 'error');
+        }
       });
     } else {
       video.pause();
