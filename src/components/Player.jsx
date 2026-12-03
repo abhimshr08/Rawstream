@@ -341,15 +341,17 @@ export default function Player({
     return () => clearTimeout(fallbackTimer);
   }, [currentVideo, torrentPlayerMode, webtorrentLoaded]);
 
-  // Helper to detect non-native video containers & codecs (HEVC/H.265/MKV/WEB-DL) that HTML5 <video> cannot decode video frames for directly (resulting in audio-only black screen)
+  // Detect genuinely non-native containers/codecs that HTML5 <video> cannot decode.
+  // Important: release tags such as "WEB-DL", "BluRay", "DDP", "HDR" or "10bit"
+  // describe the source/master, NOT the stream codec. Treating them as codec
+  // indicators forced full FFmpeg re-encodes of perfectly playable H.264/AAC MP4s.
+  // Codec support is authoritative via /api/probe (meta.videoCodec / audioCodec).
   const isNonNativeFormat = (str) => {
     if (!str) return false;
     const lower = str.toLowerCase();
-    return lower.includes('.mkv') || lower.includes('.avi') || lower.includes('.ts') ||
-           lower.includes('.flv') || lower.includes('.vob') || lower.includes('.wmv') ||
-           lower.includes('.m2ts') || lower.includes('hevc') || lower.includes('h265') ||
-           lower.includes('x265') || lower.includes('10bit') || lower.includes('hdr') ||
-           lower.includes('ddp') || lower.includes('web-dl') || lower.includes('bluray');
+    const hasNonNativeContainer = /\.(mkv|avi|ts|m2ts|flv|vob|wmv)(\?|#|$)/.test(lower);
+    const hasNonNativeCodec = /\b(hevc|h\.?265|x265|vc-?1|vp6)\b/.test(lower);
+    return hasNonNativeContainer || hasNonNativeCodec;
   };
 
   // Auto-switch to P2P mode when video has forceBrowserP2P flag, OR switch to server transcode mode for non-native MKV/AVI/TS containers

@@ -968,11 +968,13 @@ export default function App() {
 
       if (initialInfo.files && initialInfo.files.length > 0) {
         // We already have files (e.g. uploaded .torrent file)
-        // Torrent filenames do not identify the embedded audio codec. Always
-        // use the server transcode path so AC3/DTS/TrueHD tracks become AAC.
-        setNeedsTranscode(true);
+        // Start with direct playback. The background probe below promotes this
+        // to a transcode only when the codecs genuinely need it. Forcing a
+        // transcode for every torrent made FFmpeg re-encode native H.264/AAC
+        // MP4s on the server and was the main cause of endless buffering.
+        setNeedsTranscode(false);
         setMediaDuration(0);
-        setVcodec('h264');
+        setVcodec('');
         setAcodec('aac');
 
         const videoObj = attachResumeProgress({
@@ -1003,9 +1005,9 @@ export default function App() {
           .then(meta => {
             logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
             setMediaDuration(meta.duration || 0);
-            setNeedsTranscode(true);
-            setVcodec(meta.videoCodec || 'h264');
-            setAcodec(meta.audioCodec || 'aac');
+            setNeedsTranscode(!!meta.needsTranscode);
+            setVcodec(meta.videoCodec || '');
+            setAcodec(meta.audioSupported === false ? 'aac' : (meta.audioCodec || 'aac'));
           })
           .catch(err => {
             logDebug(`[Torrent Probe] Background probe failed: ${err.message}`);
@@ -1031,9 +1033,9 @@ export default function App() {
               const targetIndex = preferredFile ? preferredFile.index : 0;
               const newStreamUrl = buildTorrentServerStreamUrl(mergedInfo.infoHash, targetIndex);
 
-              // Torrent filenames do not identify embedded codecs. Let server probe.
-              // Do NOT assume h264 for video (HEVC torrents need re-encoding!)
-              setNeedsTranscode(true);
+              // Start with direct playback; the background probe below decides
+              // whether this torrent truly needs re-encoding (e.g. HEVC/x265).
+              setNeedsTranscode(false);
               setMediaDuration(mergedInfo.duration || 0);
               setVcodec('');  // empty -> server won't -c:v copy unsupported HEVC
               setAcodec('aac');  // normalize audio to AAC
@@ -1054,9 +1056,21 @@ export default function App() {
               setPlayerLoaderMessage('');
               addToHistory(videoObj);
 
-              // For torrent streams, needsTranscode is already determined by filename/container.
-              // Skipping background ffprobe prevents bandwidth contention on torrent piece downloads.
               logDebug(`[Torrent Background] Server torrent stream ready: ${newStreamUrl}`);
+
+              // Probe in the background so native sources stay direct-play and
+              // only genuinely unsupported codecs switch to server transcoding.
+              const magnetProbeUrl = buildTorrentProbeUrl(mergedInfo.infoHash, targetIndex);
+              fetch(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(magnetProbeUrl)}`)
+                .then(res => { if (res.ok) return res.json(); throw new Error(`HTTP ${res.status}`); })
+                .then(meta => {
+                  logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
+                  setMediaDuration(meta.duration || 0);
+                  setNeedsTranscode(!!meta.needsTranscode);
+                  setVcodec(meta.videoCodec || '');
+                  setAcodec(meta.audioSupported === false ? 'aac' : (meta.audioCodec || 'aac'));
+                })
+                .catch(err => logDebug(`[Torrent Probe] Background probe failed: ${err.message}`));
             } else {
               addToast('No files found in torrent.', 'error');
               setPlayerLoading(false);
@@ -1084,7 +1098,7 @@ export default function App() {
             // Backend server is available: use server torrent stream route so FFmpeg transcodes MKV/H.265 files for full video display
             logDebug('[Torrent] Using server stream route for torrent playback.');
             const newStreamUrl = buildTorrentServerStreamUrl(initialInfo.infoHash, 0);
-            setNeedsTranscode(true);
+            setNeedsTranscode(false);
             const videoObj = attachResumeProgress({
               id: initialInfo.infoHash,
               title: initialInfo.name || 'Torrent Stream',
@@ -1119,9 +1133,10 @@ export default function App() {
     const magnetUri = `magnet:?xt=urn:btih:${info.infoHash}&dn=${encodeURIComponent(info.name)}`;
     const streamUrl = buildTorrentServerStreamUrl(info.infoHash, file.index, true);
 
-    setNeedsTranscode(true);
+    // Direct play first; the background probe promotes to transcode if needed.
+    setNeedsTranscode(false);
     setMediaDuration(0);
-    setVcodec('h264');
+    setVcodec('');
     setAcodec('aac');
 
     const directTorrentUrl = `/api/torrent/stream?infoHash=${encodeURIComponent(info.infoHash)}&fileIndex=${encodeURIComponent(file.index)}`;
@@ -1149,9 +1164,9 @@ export default function App() {
       .then(meta => {
         logDebug(`[Torrent File Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}`);
         setMediaDuration(meta.duration || 0);
-        setNeedsTranscode(true);
-        setVcodec(meta.videoCodec || 'h264');
-        setAcodec(meta.audioCodec || 'aac');
+        setNeedsTranscode(!!meta.needsTranscode);
+        setVcodec(meta.videoCodec || '');
+        setAcodec(meta.audioSupported === false ? 'aac' : (meta.audioCodec || 'aac'));
       })
       .catch(err => {
         logDebug(`[Torrent File Probe] Background probe failed: ${err.message}`);
