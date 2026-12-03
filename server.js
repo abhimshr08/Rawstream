@@ -8,7 +8,7 @@ import express from 'express';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { Readable } from 'stream';
-import { exec, spawn } from 'child_process';
+import { exec, execFile, spawn } from 'child_process';
 import util from 'util';
 import { createRequire } from 'module';
 import os from 'os';
@@ -27,6 +27,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 const execPromise = util.promisify(exec);
+const execFilePromise = util.promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Load local .env file if it exists (for local development, as dotenv is not installed)
@@ -822,6 +823,40 @@ app.use((req, res, next) => {
   next();
 });
 
+// ─── Media URL validation ──────────────────────────────────────────────────────
+// Every URL handed to ffmpeg/ffprobe/fetch must pass through resolveMediaUrl().
+// It only accepts (a) this server's own /api/torrent/stream and /api/gdrive-stream
+// over loopback, and (b) http(s) URLs on an explicit host allowlist. Filesystem
+// paths, other schemes (file:, concat:, etc.) and unknown hosts are rejected.
+// NOTE: the Host request header is deliberately NOT trusted. Add your own public
+// hostname via ALLOWED_MEDIA_HOSTS (comma separated) if you proxy it.
+const STATIC_MEDIA_HOSTS = ['drive.google.com', 'googlevideo.com', 'api.onedrive.com', 'onedrive.live.com', '1drv.ms', 'github.io'];
+const ALLOWED_MEDIA_HOSTS = [
+  ...STATIC_MEDIA_HOSTS,
+  ...(process.env.ALLOWED_MEDIA_HOSTS || '').split(','),
+  process.env.RENDER_EXTERNAL_HOSTNAME,
+  process.env.RAILWAY_PUBLIC_DOMAIN
+].map(h => (h || '').trim().toLowerCase()).filter(Boolean);
+const LOOPBACK_ALLOWED_PATHS = ['/api/torrent/stream', '/api/gdrive-stream'];
+const FFMPEG_PROTOCOLS = 'http,https,tcp,tls,crypto';
+
+function resolveMediaUrl(raw) {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 4096) return null;
+  let u;
+  try { u = new URL(raw, `http://127.0.0.1:${PORT}`); } catch { return null; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  if (u.username || u.password) return null;
+  const host = u.hostname.toLowerCase();
+
+  const isLoopback = (host === '127.0.0.1' || host === 'localhost') && u.port === String(PORT);
+  if (isLoopback) {
+    if (!LOOPBACK_ALLOWED_PATHS.includes(u.pathname)) return null;
+    return { url: `http://127.0.0.1:${PORT}${u.pathname}${u.search}`, isLocal: true };
+  }
+  if (!ALLOWED_MEDIA_HOSTS.some(d => host === d || host.endsWith('.' + d))) return null;
+  return { url: u.href, isLocal: false };
+}
+
 // Helper to get Google Drive direct download URL by parsing the warning page if necessary
 async function getGDriveDirectUrl(fileId) {
   let currentUrl = `https://docs.google.com/uc?export=download&id=${fileId}`;
@@ -1104,30 +1139,24 @@ app.get('/api/probe', async (req, res) => {
     // ignore URL parsing errors
   }
 
-  const isLocal = resolvedUrl.startsWith('/');
-  if (!isLocal) {
-    const reqHost = (req.headers.host || '').split(':')[0].toLowerCase();
-    const allowed = ['drive.google.com','googlevideo.com','api.onedrive.com','onedrive.live.com','1drv.ms','localhost','127.0.0.1','github.io', reqHost];
-    try {
-      const host = new URL(resolvedUrl).hostname.toLowerCase();
-      if (!allowed.some(d => d && (host === d || host.endsWith('.' + d)))) {
-        res.status(403).json({ error: 'Domain not allowed' }); return;
-      }
-    } catch { res.status(400).json({ error: 'Invalid URL' }); return; }
-  }
+  const checked = resolveMediaUrl(resolvedUrl);
+  if (!checked) { res.status(403).json({ error: 'URL not allowed' }); return; }
+  resolvedUrl = checked.url;
+  const isLocal = checked.isLocal;
 
   try {
     const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
-    console.log(`[Probe Log] targetUrl="${targetUrl}" resolvedUrl="${resolvedUrl}" isLocal=${isLocal}`);
+    console.log(`[Probe Log] resolvedUrl="${resolvedUrl}" isLocal=${isLocal}`);
 
-    const cmd = isLocal
-      ? `${FFPROBE} -v error -show_format -show_streams -of json "${resolvedUrl}"`
-      : `${FFPROBE} -v error -show_format -show_streams -headers "User-Agent: ${ua}\\r\\n" -of json "${resolvedUrl}"`;
+    // execFile (no shell) + argument array: the URL can never be interpreted as shell syntax.
+    const probeArgs = ['-v', 'error', '-show_format', '-show_streams', '-protocol_whitelist', FFMPEG_PROTOCOLS];
+    if (!isLocal) probeArgs.push('-headers', `User-Agent: ${ua}\r\n`);
+    probeArgs.push('-of', 'json', resolvedUrl);
 
     // Increase timeout when probing a raw torrent stream because piece
     // retrieval can be slow; allow up to 90s for ffprobe to gather metadata.
     const probeTimeout = resolvedUrl.includes('/api/torrent/stream') ? 90000 : 20000;
-    const { stdout } = await execPromise(cmd, { timeout: probeTimeout });
+    const { stdout } = await execFilePromise(FFPROBE, probeArgs, { timeout: probeTimeout });
     const meta = JSON.parse(stdout);
     const video = meta.streams.find(s => s.codec_type === 'video');
     const audio = meta.streams.find(s => s.codec_type === 'audio');
@@ -1227,17 +1256,10 @@ app.get('/api/stream', async (req, res) => {
     } catch (e) {}
   }
 
-  const isLocal = resolvedUrl.startsWith('/') || resolvedUrl.includes(`127.0.0.1:${PORT}`) || resolvedUrl.includes('localhost');
-  if (!isLocal) {
-    const reqHost = (req.headers.host || '').split(':')[0].toLowerCase();
-    const allowed = ['drive.google.com','googlevideo.com','api.onedrive.com','onedrive.live.com','1drv.ms','localhost','127.0.0.1','github.io', reqHost];
-    try {
-      const host = new URL(resolvedUrl).hostname.toLowerCase();
-      if (!allowed.some(d => d && (host === d || host.endsWith('.' + d)))) {
-        res.status(403).send('Domain not allowed'); return;
-      }
-    } catch { res.status(400).send('Invalid URL'); return; }
-  }
+  const checked = resolveMediaUrl(resolvedUrl);
+  if (!checked) { res.status(403).send('URL not allowed'); return; }
+  resolvedUrl = checked.url;
+  const isLocal = checked.isLocal;
 
   const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
 
@@ -1300,7 +1322,7 @@ app.get('/api/stream', async (req, res) => {
           '-analyzeduration', '1M',
           ...(startT && startT !== '0' ? ['-ss', startT] : []),
           '-headers', `User-Agent: ${ua}\r\n`,
-          '-i', resolvedUrl,
+          '-protocol_whitelist', FFMPEG_PROTOCOLS, '-i', resolvedUrl,
           ...vopts, ...aopts,
           '-avoid_negative_ts', 'make_zero',
           '-async', '1',
@@ -1319,8 +1341,8 @@ app.get('/api/stream', async (req, res) => {
           inputArgs.push('-reconnect', '1', '-reconnect_at_eof', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
         }
         ffArgs = isLocal
-          ? [...inputArgs, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', '-async', '1', '-vsync', 'cfr', '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-']
-          : [...inputArgs, '-headers', `User-Agent: ${ua}\r\n`, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', '-async', '1', '-vsync', 'cfr', '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-'];
+          ? [...inputArgs, '-protocol_whitelist', FFMPEG_PROTOCOLS, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', '-async', '1', '-vsync', 'cfr', '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-']
+          : [...inputArgs, '-headers', `User-Agent: ${ua}\r\n`, '-protocol_whitelist', FFMPEG_PROTOCOLS, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', '-async', '1', '-vsync', 'cfr', '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-'];
       }
 
       console.log(`[TranscodeCache] Starting new FFmpeg for cacheKey: ${cacheKey}. Args:`, ffArgs.join(' '));
@@ -1416,17 +1438,7 @@ app.get('/api/stream', async (req, res) => {
     return;
   }
 
-  // Direct proxy
-  if (isLocal) {
-    if (fs.existsSync(resolvedUrl)) {
-      const absPath = path.resolve(resolvedUrl);
-      res.sendFile(absPath, { dotfiles: 'allow' });
-    } else {
-      res.status(404).send('Local file not found');
-    }
-    return;
-  }
-
+  // Direct proxy (local filesystem serving was removed: it allowed arbitrary file reads)
   try {
     const headers = { 'User-Agent': ua };
     if (req.headers.range) headers['range'] = req.headers.range;
@@ -1460,10 +1472,18 @@ app.get('/api/stream', async (req, res) => {
 
 
 // Helper to read raw body for POST .torrent uploads
-async function readRawBody(req) {
+async function readRawBody(req, maxBytes = 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on('data', chunk => chunks.push(chunk));
+    let size = 0;
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        req.destroy();
+        return reject(new Error('Payload too large'));
+      }
+      chunks.push(chunk);
+    });
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', err => reject(err));
   });
@@ -1477,7 +1497,7 @@ app.all('/api/torrent/info', async (req, res) => {
   try {
     let torrentSource;
     if (req.method === 'POST') {
-      const buffer = await readRawBody(req);
+      const buffer = await readRawBody(req, 10 * 1024 * 1024); // .torrent files
       if (!buffer || buffer.length === 0) {
         res.status(400).json({ error: 'Empty POST body' });
         return;
@@ -1513,8 +1533,9 @@ app.all('/api/torrent/info', async (req, res) => {
       const targetIndex = targetFile ? torrent.files.indexOf(targetFile) : 0;
       const streamUrl = `http://127.0.0.1:${PORT}/api/torrent/stream?infoHash=${torrent.infoHash}&fileIndex=${targetIndex}`;
       
-      const { stdout } = await execPromise(
-        `${FFPROBE} -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${streamUrl}"`,
+      const { stdout } = await execFilePromise(
+        FFPROBE,
+        ['-v', 'error', '-protocol_whitelist', FFMPEG_PROTOCOLS, '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', streamUrl],
         { timeout: 4000 }
       );
       const parsed = parseFloat(stdout.trim());
@@ -2028,7 +2049,19 @@ function getHistories() {
 
 async function syncAdminUser() {
   const adminUsername = (process.env.ADMIN_USERNAME || 'admin').trim();
-  const adminPassword = (process.env.ADMIN_PASSWORD || 'admin').trim();
+  let adminPassword = (process.env.ADMIN_PASSWORD || '').trim();
+  const isProdLike = process.env.NODE_ENV === 'production' || !!process.env.RENDER || !!process.env.RAILWAY_ENVIRONMENT;
+  if (!adminPassword || adminPassword === 'admin') {
+    if (isProdLike) {
+      // Never run a public deployment with a guessable admin password. The admin
+      // account is locked with a random password until ADMIN_PASSWORD is set.
+      console.error('[AdminSync] ADMIN_PASSWORD is missing or insecure in production — admin login is DISABLED until you set a strong ADMIN_PASSWORD.');
+      adminPassword = crypto.randomBytes(24).toString('hex');
+    } else {
+      console.warn('[AdminSync] Using default admin/admin (development only).');
+      adminPassword = 'admin';
+    }
+  }
 
   const users = getUsers();
   const salt = crypto.randomBytes(16).toString('hex');
