@@ -1252,8 +1252,8 @@ app.get('/api/stream', async (req, res) => {
     const sourceVideoCodec = (vcodec || '').toLowerCase();
     const sourceAudioCodec = (acodec || '').toLowerCase();
     // Default to stream copy unless codec is explicitly unsupported (like HEVC h265)
-    const canCopyVideo = !unsupportedVideo.includes(sourceVideoCodec);
-    const canCopyAudio = !unsupportedAudio.includes(sourceAudioCodec);
+    const canCopyVideo = !isSeeking && !unsupportedVideo.includes(sourceVideoCodec);
+    const canCopyAudio = !isSeeking && !unsupportedAudio.includes(sourceAudioCodec);
 
     let vopts = [];
     if (targetQuality === '720p') {
@@ -1267,11 +1267,11 @@ app.get('/api/stream', async (req, res) => {
       // decode HEVC/H.264 via platform decoders, so copy + remux is the fix.
       // Only re-encode codecs no browser can decode at all.
       const hardUnsupported = ['vc1', 'mpeg2video', 'theora'];
-      const canRemux = !hardUnsupported.includes(sourceVideoCodec);
+      const canRemux = !isSeeking && !hardUnsupported.includes(sourceVideoCodec);
       const isHevc = sourceVideoCodec === 'hevc' || sourceVideoCodec === 'h265';
       vopts = canRemux
         ? ['-c:v', 'copy', ...(isHevc ? ['-tag:v', 'hvc1'] : [])]
-        : ['-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-level:v', '4.1', '-crf', '23', '-pix_fmt', 'yuv420p'];
+        : ['-c:v', 'libx264', '-preset', 'ultrafast', '-profile:v', 'high', '-level:v', '4.1', '-crf', '23', '-pix_fmt', 'yuv420p', '-g', '24', '-sc_threshold', '0'];
     } else if (canCopyVideo) {
       // Source is already a browser-compatible codec (h264/vp8/vp9/av1) — just remux, don't re-encode.
       // This reduces CPU usage by ~95% and eliminates transcoding bottleneck.
@@ -1303,6 +1303,8 @@ app.get('/api/stream', async (req, res) => {
           '-i', resolvedUrl,
           ...vopts, ...aopts,
           '-avoid_negative_ts', 'make_zero',
+          '-async', '1',
+          '-vsync', 'cfr',
           '-f', 'mp4',
           '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom',
           '-frag_duration', '100000',
@@ -1317,8 +1319,8 @@ app.get('/api/stream', async (req, res) => {
           inputArgs.push('-reconnect', '1', '-reconnect_at_eof', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
         }
         ffArgs = isLocal
-          ? [...inputArgs, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-']
-          : [...inputArgs, '-headers', `User-Agent: ${ua}\r\n`, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-'];
+          ? [...inputArgs, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', '-async', '1', '-vsync', 'cfr', '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-']
+          : [...inputArgs, '-headers', `User-Agent: ${ua}\r\n`, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', '-async', '1', '-vsync', 'cfr', '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-'];
       }
 
       console.log(`[TranscodeCache] Starting new FFmpeg for cacheKey: ${cacheKey}. Args:`, ffArgs.join(' '));
