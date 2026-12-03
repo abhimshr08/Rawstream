@@ -735,6 +735,11 @@ export default function Player({
 
   // Seek Debounce reference
   const seekTimeoutRef = useRef(null);
+  const seekPlayTimeoutRef = useRef(null);
+  const sourceLoadTimeoutRef = useRef(null);
+  const isSeekingRef = useRef(false);
+  // Track an in-flight transcoded source load to prevent overlapping seeks.
+  const isLoadingSourceRef = useRef(false);
 
   // Torrent Recovery tracking refs
   const recoveryAttemptsRef = useRef(0);
@@ -765,10 +770,9 @@ export default function Player({
     setIsBuffering(false);
   };
 
-  const scheduleBuffering = (video, delayMs = 400) => {
-    // Ignore momentary `waiting`/`seeking` events when the browser already
-    // has enough buffered data. Only show buffering if it's still not ready.
-    if (video && video.readyState >= 3 && !video.seeking) return;
+  const scheduleBuffering = (video, delayMs = 600) => {
+    // Always schedule buffering check - don't return early based on readyState
+    // The readyState >= 3 check is done in the timeout callback instead
     cancelPendingBuffering();
     bufferingTimerRef.current = setTimeout(() => {
       const current = videoRef.current;
@@ -777,7 +781,10 @@ export default function Player({
         setIsBuffering(false);
         return;
       }
-      setIsBuffering(current.readyState < 3 || current.seeking);
+      // Show buffering if: seeking, OR readyState < 3, OR no buffered ranges
+      const hasBufferedRanges = current.buffered && current.buffered.length > 0;
+      const hasValidBuffer = hasBufferedRanges ? current.buffered.end(current.buffered.length - 1) > 0 : false;
+      setIsBuffering(current.readyState < 3 || current.seeking || !hasValidBuffer);
     }, delayMs);
   };
 
@@ -949,7 +956,7 @@ export default function Player({
         // "Play() was interrupted by a call to pause()" is a benign browser
         // race condition from rapid toggle (double‑click space, quick play/pause).
         // Do not surface it to the user — just log and stay quiet.
-        if (!err.message.includes('interrupted by a call to pause')) {
+        if (!err.message.includes('interrupted by a call to pause') && !err.message.includes('interrupted by a new load request')) {
           logDebug(`[Play Error] play() failed: ${err.name} - ${err.message}`);
           addToast(`Play blocked: ${err.message || 'Check connection/sharing.'}`, 'error');
         }
@@ -1012,6 +1019,35 @@ export default function Player({
     logDebug(`[Transcode] Seeking to: ${formatTime(seconds)} at quality ${quality}`);
     setIsBuffering(true);
     setLoaderMessage('Seeking transcoded stream...');
+    // Ignore another seek while the current source is still loading.
+    if (isLoadingSourceRef.current) {
+      logDebug('[Transcode] Previous source load in progress, skipping seek.');
+      setIsBuffering(false);
+      setLoaderMessage('');
+      return;
+    }
+    // Prevent seek if already seeking - prevents play() interruption during seek.
+    if (isSeekingRef.current) {
+      logDebug('[Transcode] Already seeking - ignoring new seek request.');
+      setIsBuffering(false);
+      setLoaderMessage('');
+      return;
+    }
+    isLoadingSourceRef.current = true;
+    isSeekingRef.current = true;
+
+    const releaseSourceLoad = () => {
+      video.removeEventListener('loadedmetadata', releaseSourceLoad);
+      video.removeEventListener('error', releaseSourceLoad);
+      if (sourceLoadTimeoutRef.current) {
+        clearTimeout(sourceLoadTimeoutRef.current);
+        sourceLoadTimeoutRef.current = null;
+      }
+      isLoadingSourceRef.current = false;
+    };
+    video.addEventListener('loadedmetadata', releaseSourceLoad, { once: true });
+    video.addEventListener('error', releaseSourceLoad, { once: true });
+    sourceLoadTimeoutRef.current = setTimeout(releaseSourceLoad, 10000);
 
     setTranscodeStartTime(seconds);
 
@@ -1058,9 +1094,19 @@ export default function Player({
 
     video.src = newSrc.startsWith('http://') || newSrc.startsWith('https://') ? newSrc : `${apiBaseUrl}${newSrc}`;
     video.load();
-    video.play()
-      .then(() => logDebug('[Transcode] Resumed stream after seek.'))
-      .catch((err) => logDebug(`[Transcode] Seek play blocked: ${err.message}`));
+    // Wait for browser to prepare the new source before playing (avoids
+    // "play() interrupted by new load request" and pause() interruption during seeks)
+    seekPlayTimeoutRef.current = setTimeout(() => {
+      video.play()
+        .then(() => logDebug('[Transcode] Resumed stream after seek.'))
+        .catch((err) => {
+          if (!err.message.includes('interrupted')) {
+            logDebug(`[Transcode] Seek play blocked: ${err.message}`);
+          }
+        });
+      isSeekingRef.current = false;
+      seekPlayTimeoutRef.current = null;
+    }, 300);
   };
 
   // Debounced Seek wrappers to prevent server-side FFmpeg process thrashing
@@ -1571,7 +1617,7 @@ export default function Player({
     lastUseEmbedRef.current = useEmbed;
 
     if (isSameVideo && !streamUrlChanged && !transcodeChanged && !qualityChanged && !embedChanged) {
-      logDebug(`[Player useEffect] Same video and core stream parameters unchanged. Skipping source reload.`);
+      logDebug('[Player useEffect] Same video and core stream parameters unchanged. Skipping source reload.');
       return;
     }
 
@@ -1721,6 +1767,11 @@ export default function Player({
           clearTimeout(playTimerId);
           playTimerId = null;
         }
+        // Skip play if currently seeking - will be triggered after seek completes
+        if (isSeekingRef.current) {
+          logDebug('[Player] Skip play - currently seeking, will play after seek completes.');
+          return;
+        }
         logDebug('[Player useEffect] Invoking video.play()...');
         video.play()
           .then(() => logDebug('Playback autoplay initiated.'))
@@ -1776,6 +1827,10 @@ export default function Player({
       if (resumeTimeoutRef.current) clearTimeout(resumeTimeoutRef.current);
       if (visualizerAnimRef.current) cancelAnimationFrame(visualizerAnimRef.current);
       if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+      if (seekPlayTimeoutRef.current) clearTimeout(seekPlayTimeoutRef.current);
+      if (sourceLoadTimeoutRef.current) clearTimeout(sourceLoadTimeoutRef.current);
+      isLoadingSourceRef.current = false;
+      isSeekingRef.current = false;
       cancelPendingBuffering();
     };
   }, []);
