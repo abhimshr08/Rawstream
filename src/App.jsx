@@ -986,7 +986,7 @@ export default function App() {
           service: 'torrent',
           torrentFileIndex: initialFileIndex,
           timestamp: Date.now()
-        }, resumeSource);
+        }, null);
 
         setCurrentVideo(videoObj);
         setPlayerLoading(false);
