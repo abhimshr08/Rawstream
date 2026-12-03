@@ -1005,7 +1005,7 @@ export default function App() {
           .then(meta => {
             logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
             setMediaDuration(meta.duration || 0);
-            setNeedsTranscode(!!meta.needsTranscode);
+            setNeedsTranscode(true);
             setVcodec(meta.videoCodec || '');
             setAcodec(meta.audioSupported === false ? 'aac' : (meta.audioCodec || 'aac'));
           })
@@ -1066,7 +1066,7 @@ export default function App() {
                 .then(meta => {
                   logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
                   setMediaDuration(meta.duration || 0);
-                  setNeedsTranscode(!!meta.needsTranscode);
+                  setNeedsTranscode(true);
                   setVcodec(meta.videoCodec || '');
                   setAcodec(meta.audioSupported === false ? 'aac' : (meta.audioCodec || 'aac'));
                 })
@@ -1164,7 +1164,7 @@ export default function App() {
       .then(meta => {
         logDebug(`[Torrent File Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}`);
         setMediaDuration(meta.duration || 0);
-        setNeedsTranscode(!!meta.needsTranscode);
+        setNeedsTranscode(true);
         setVcodec(meta.videoCodec || '');
         setAcodec(meta.audioSupported === false ? 'aac' : (meta.audioCodec || 'aac'));
       })
