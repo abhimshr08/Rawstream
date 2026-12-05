@@ -997,14 +997,42 @@ function cleanWebTorrentTempDir() {
 // ─── App setup ─────────────────────────────────────────────────────────────────
 const app = express();
 
-// Global CORS Middleware to support cross-origin frontend (e.g. GitHub Pages)
+// Global CORS Middleware to support cross-origin frontend (e.g. GitHub Pages).
+// Reflect only known origins instead of `*`: the streaming/probing endpoints
+// are expensive, and a wildcard lets any web page drive them.
+const CORS_ORIGINS = new Set([
+  'https://abhimshr08.github.io',
+  ...(process.env.FRONTEND_ORIGINS || '').split(',').map(o => o.trim()).filter(Boolean),
+  ...(process.env.RENDER_EXTERNAL_HOSTNAME ? [`https://${process.env.RENDER_EXTERNAL_HOSTNAME}`] : [])
+]);
+
+function isAllowedOrigin(origin) {
+  if (!origin) return false;
+  if (CORS_ORIGINS.has(origin)) return true;
+  try {
+    const u = new URL(origin);
+    // Local development: Vite (5173) and the bundled server (3000).
+    if ((u.hostname === 'localhost' || u.hostname === '127.0.0.1') && (u.protocol === 'http:' || u.protocol === 'https:')) {
+      return true;
+    }
+    // The project Pages host (repo may be renamed without breaking CORS).
+    if (u.protocol === 'https:' && u.hostname === 'abhimshr08.github.io') return true;
+  } catch { /* malformed Origin */ }
+  return false;
+}
+
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = req.headers.origin;
+  if (origin && isAllowedOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, PATCH, DELETE');
   res.setHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Authorization,x-auth-token');
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   if (req.method === 'OPTIONS') {
-    return res.sendStatus(200);
+    return res.sendStatus(204);
   }
   next();
 });
@@ -1131,7 +1159,6 @@ async function getGDriveDirectUrl(fileId) {
 // ─── /api/gdrive-stream ────────────────────────────────────────────────────────
 // Proxy Google Drive direct download stream with full HTTP Range request support
 app.get('/api/gdrive-stream', async (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
 
@@ -1190,7 +1217,6 @@ app.get('/api/gdrive-stream', async (req, res) => {
 // Requires a valid Google OAuth2 access_token passed as ?token=...
 // The token is obtained client-side via Google Identity Services.
 app.get('/api/gdrive-auth-stream', async (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
 
@@ -1257,7 +1283,6 @@ app.get('/api/gdrive-auth-stream', async (req, res) => {
 // ─── /api/gdrive-meta ──────────────────────────────────────────────────────────
 app.get('/api/gdrive-meta', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
 
   const { fileId } = req.query;
   if (!fileId || !/^[a-zA-Z0-9_-]+$/.test(fileId)) {
@@ -1271,7 +1296,6 @@ app.get('/api/gdrive-meta', async (req, res) => {
 // ─── /api/resolve ──────────────────────────────────────────────────────────────
 app.get('/api/resolve', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
 
   const { fileId } = req.query;
   if (!fileId || !/^[a-zA-Z0-9_-]+$/.test(fileId)) {
@@ -1324,7 +1348,6 @@ function setProbeCache(key, value) {
 
 app.get('/api/probe', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
 
   const { url: targetUrl } = req.query;
   if (!targetUrl) { res.status(400).json({ error: 'Missing url' }); return; }
@@ -1473,7 +1496,6 @@ app.get('/api/probe', async (req, res) => {
 // ─── /api/stream ───────────────────────────────────────────────────────────────
 // Proxy / transcode OneDrive or local files.
 app.get('/api/stream', async (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
 
   const { url: targetUrl, transcode, start, vcodec, acodec } = req.query;
   if (!targetUrl) { res.status(400).send('Missing url'); return; }
@@ -1777,7 +1799,6 @@ async function readRawBody(req, maxBytes = 1024 * 1024) {
 // ─── /api/torrent/info ─────────────────────────────────────────────────────────
 app.all('/api/torrent/info', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
 
   try {
     let torrentSource;
@@ -1841,7 +1862,6 @@ app.all('/api/torrent/info', async (req, res) => {
 // ─── /api/torrent/status ───────────────────────────────────────────────────────
 app.get('/api/torrent/status', (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
 
   const { infoHash } = req.query;
   if (!infoHash) {
@@ -1873,7 +1893,6 @@ app.get('/api/torrent/status', (req, res) => {
 // ─── /api/torrent/reset ─────────────────────────────────────────────────────────
 app.get('/api/torrent/reset', (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
 
   const { infoHash } = req.query;
   if (!infoHash || !/^[a-fA-F0-9]{40}$/.test(infoHash)) {
@@ -1899,7 +1918,6 @@ app.get('/api/torrent/reset', (req, res) => {
 
 // ─── /api/torrent/stream ───────────────────────────────────────────────────────
 app.get('/api/torrent/stream', async (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
 
   const { infoHash, fileIndex } = req.query;
   if (!infoHash) {
@@ -2359,24 +2377,54 @@ if (process.env.NODE_ENV === 'test') {
   });
 }
 
+const SCRYPT_KEYLEN = 64;
+
+// New passwords use scrypt (memory-hard) instead of a single SHA-256. Existing
+// SHA-256 accounts still verify and are transparently upgraded on next login.
+function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
+  const passwordHash = crypto.scryptSync(password, salt, SCRYPT_KEYLEN).toString('hex');
+  return { salt, passwordHash, passwordAlgo: 'scrypt' };
+}
+
+function constantTimeEqualHex(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ba = Buffer.from(a, 'hex');
+  const bb = Buffer.from(b, 'hex');
+  if (ba.length === 0 || ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function upgradeUserPassword(user, password) {
+  const { salt, passwordHash, passwordAlgo } = hashPassword(password);
+  user.salt = salt;
+  user.passwordHash = passwordHash;
+  user.passwordAlgo = passwordAlgo;
+  delete user.password;
+  const users = getUsers();
+  users[user.username] = user;
+  void saveUsers(users);
+}
+
 function verifyPassword(user, password) {
-  if (user.salt) {
+  if (typeof password !== 'string' || password.length === 0 || password.length > 4096) return false;
+
+  if (user.passwordAlgo === 'scrypt' && user.salt && user.passwordHash) {
+    const computed = crypto.scryptSync(password, user.salt, SCRYPT_KEYLEN).toString('hex');
+    return constantTimeEqualHex(computed, user.passwordHash);
+  }
+  if (user.salt && user.passwordHash) {
     const computed = crypto.createHash('sha256').update(password + user.salt).digest('hex');
-    return user.passwordHash === computed;
+    if (constantTimeEqualHex(computed, user.passwordHash)) {
+      upgradeUserPassword(user, password);
+      return true;
+    }
+    return false;
   }
   if (user.password) {
-    // Legacy migration
+    // Legacy unsalted SHA-256 -> scrypt.
     const computedOld = crypto.createHash('sha256').update(password).digest('hex');
-    if (user.password === computedOld) {
-      // Upgrade to salt & passwordHash
-      const salt = crypto.randomBytes(16).toString('hex');
-      const passwordHash = crypto.createHash('sha256').update(password + salt).digest('hex');
-      user.salt = salt;
-      user.passwordHash = passwordHash;
-      delete user.password;
-      const users = getUsers();
-      users[user.username] = user;
-      void saveUsers(users);
+    if (constantTimeEqualHex(user.password, computedOld)) {
+      upgradeUserPassword(user, password);
       return true;
     }
   }
@@ -2408,13 +2456,13 @@ async function syncAdminUser() {
   }
 
   const users = getUsers();
-  const salt = crypto.randomBytes(16).toString('hex');
-  const passwordHash = crypto.createHash('sha256').update(adminPassword + salt).digest('hex');
+  const { salt, passwordHash, passwordAlgo } = hashPassword(adminPassword);
 
   users[adminUsername] = {
     username: adminUsername,
     salt: salt,
     passwordHash: passwordHash,
+    passwordAlgo,
     isAdmin: true,
     createdAt: users[adminUsername]?.createdAt || Date.now()
   };
@@ -2452,7 +2500,6 @@ function authenticateAdmin(req) {
 // ─── Auth Endpoints ───────────────────────────────────────────────────────────
 app.post('/api/auth/register', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   try {
     const raw = await readRawBody(req);
     const { username, password } = JSON.parse(raw.toString() || '{}');
@@ -2480,13 +2527,18 @@ app.post('/api/auth/register', async (req, res) => {
       return;
     }
 
-    const salt = crypto.randomBytes(16).toString('hex');
-    const passwordHash = crypto.createHash('sha256').update(password + salt).digest('hex');
+    if (typeof password !== 'string' || password.length < 6 || password.length > 4096) {
+      res.status(400).json({ error: 'Password must be between 6 and 4096 characters' });
+      return;
+    }
+
+    const { salt, passwordHash, passwordAlgo } = hashPassword(password);
 
     users[cleanUsername] = {
       username: cleanUsername,
       salt,
       passwordHash,
+      passwordAlgo,
       createdAt: Date.now(),
       isAdmin: false
     };
@@ -2508,7 +2560,6 @@ app.post('/api/auth/register', async (req, res) => {
 
 app.post('/api/auth/login', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   try {
     const raw = await readRawBody(req);
     const { username, password } = JSON.parse(raw.toString() || '{}');
@@ -2543,7 +2594,6 @@ app.post('/api/auth/login', async (req, res) => {
 
 app.post('/api/auth/logout', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   const authHeader = req.headers['authorization'];
   const token = req.headers['x-auth-token'] || (authHeader && authHeader.split(' ')[1]);
   if (token) {
@@ -2555,7 +2605,6 @@ app.post('/api/auth/logout', async (req, res) => {
 
 app.get('/api/auth/me', (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1];
   if (!token) {
@@ -2573,7 +2622,6 @@ app.get('/api/auth/me', (req, res) => {
 // ─── Admin Dashboard Endpoints ────────────────────────────────────────────────
 app.get('/api/admin/status', (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   const adminSession = authenticateAdmin(req);
   if (!adminSession) {
     res.status(403).json({ error: 'Forbidden: Admin access required' });
@@ -2605,7 +2653,6 @@ app.get('/api/admin/status', (req, res) => {
 
 app.get('/api/admin/users', (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   const adminSession = authenticateAdmin(req);
   if (!adminSession) {
     res.status(403).json({ error: 'Forbidden: Admin access required' });
@@ -2629,7 +2676,6 @@ app.get('/api/admin/users', (req, res) => {
 
 app.get('/api/admin/torrents', (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   const adminSession = authenticateAdmin(req);
   if (!adminSession) {
     res.status(403).json({ error: 'Forbidden: Admin access required' });
@@ -2657,7 +2703,6 @@ app.get('/api/admin/torrents', (req, res) => {
 
 app.delete('/api/admin/torrents/:infoHash', (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   const adminSession = authenticateAdmin(req);
   if (!adminSession) {
     res.status(403).json({ error: 'Forbidden: Admin access required' });
@@ -2679,7 +2724,6 @@ app.delete('/api/admin/torrents/:infoHash', (req, res) => {
 
 app.delete('/api/admin/users/:username', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   const adminSession = authenticateAdmin(req);
   if (!adminSession) {
     res.status(403).json({ error: 'Forbidden: Admin access required' });
@@ -2720,7 +2764,6 @@ app.delete('/api/admin/users/:username', async (req, res) => {
 // ─── History Endpoints ────────────────────────────────────────────────────────
 app.get('/api/history', (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   const username = authenticateToken(req);
   if (!username) {
     res.status(401).json({ error: 'Unauthorized' });
@@ -2733,7 +2776,6 @@ app.get('/api/history', (req, res) => {
 
 app.post('/api/history', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   const username = authenticateToken(req);
   if (!username) {
     res.status(401).json({ error: 'Unauthorized' });
@@ -2786,7 +2828,6 @@ app.post('/api/history', async (req, res) => {
 
 app.delete('/api/history', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   const username = authenticateToken(req);
   if (!username) {
     res.status(401).json({ error: 'Unauthorized' });
@@ -2800,7 +2841,6 @@ app.delete('/api/history', async (req, res) => {
 
 app.delete('/api/history/:id', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   const username = authenticateToken(req);
   if (!username) {
     res.status(401).json({ error: 'Unauthorized' });
@@ -2817,7 +2857,6 @@ app.delete('/api/history/:id', async (req, res) => {
 
 app.put('/api/history/:id', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   const username = authenticateToken(req);
   if (!username) {
     res.status(401).json({ error: 'Unauthorized' });
