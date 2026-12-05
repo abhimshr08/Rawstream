@@ -821,6 +821,8 @@ class ActiveTranscode extends EventEmitter {
     this.idleTimeout = null;
     this.sourceKey = null;
     this.createdAt = Date.now();
+    this.lastAccess = Date.now();
+    this.userPaused = false;
     // Keep FFmpeg from racing the client and filling the (small) free-tier
     // disk with the entire movie. It is paused once it is this far ahead of
     // what the player has actually read, and resumed as playback catches up.
@@ -831,8 +833,23 @@ class ActiveTranscode extends EventEmitter {
 
   noteRead(offset) {
     if (offset > this.readOffset) this.readOffset = offset;
-    if (this.paused && (this.bytesWritten - this.readOffset) < (this.maxAheadBytes / 2)) {
+    if (this.paused && !this.userPaused && (this.bytesWritten - this.readOffset) < (this.maxAheadBytes / 2)) {
       this.paused = false;
+      try { this.ff.stdout.resume(); } catch (e) {}
+    }
+  }
+
+  // An idle transcode (no client attached) must not keep burning the free
+  // tier's CPU or filling the disk. Its already-written output stays usable, so
+  // a later seek to the same position resumes instantly.
+  pauseEncoding() {
+    this.userPaused = true;
+    try { this.ff.stdout.pause(); } catch (e) {}
+  }
+
+  resumeEncoding() {
+    this.userPaused = false;
+    if (!this.paused) {
       try { this.ff.stdout.resume(); } catch (e) {}
     }
   }
@@ -843,7 +860,9 @@ class ActiveTranscode extends EventEmitter {
       fs.writeSync(this.fd, chunk);
       this.bytesWritten += chunk.length;
       this.emit('write');
-      if (!this.paused && (this.bytesWritten - this.readOffset) > this.maxAheadBytes) {
+      if (this.userPaused) {
+        try { this.ff.stdout.pause(); } catch (e) {}
+      } else if (!this.paused && (this.bytesWritten - this.readOffset) > this.maxAheadBytes) {
         this.paused = true;
         try { this.ff.stdout.pause(); } catch (e) {}
       }
@@ -1022,10 +1041,36 @@ const WEBTORRENT_TEMP_DIR = path.join(os.tmpdir(), 'webtorrent');
 
 function cleanWebTorrentTempDir() {
   try {
-    if (fs.existsSync(WEBTORRENT_TEMP_DIR)) {
+    if (!fs.existsSync(WEBTORRENT_TEMP_DIR)) return;
+
+    // Keep recently used stores across process restarts. WebTorrent verifies
+    // the on-disk pieces when a torrent is re-added, so a Render restart no
+    // longer forces a full re-download and seeks into already-fetched regions
+    // stay instant. Only prune stores that have been idle for a long time.
+    // TORRENT_STORE_TTL_HOURS=0 restores the old wipe-everything behaviour.
+    const ttlRaw = parseFloat(process.env.TORRENT_STORE_TTL_HOURS || '');
+    const ttlHours = Number.isFinite(ttlRaw) ? ttlRaw : 24;
+    if (ttlHours <= 0) {
       fs.rmSync(WEBTORRENT_TEMP_DIR, { recursive: true, force: true });
-      console.log('[TorrentManager] Cleaned temporary WebTorrent files.');
+      console.log('[TorrentManager] Cleaned temporary WebTorrent files (TTL disabled).');
+      return;
     }
+
+    const cutoff = Date.now() - ttlHours * 60 * 60 * 1000;
+    let removed = 0;
+    let kept = 0;
+    for (const name of fs.readdirSync(WEBTORRENT_TEMP_DIR)) {
+      const target = path.join(WEBTORRENT_TEMP_DIR, name);
+      try {
+        if (fs.statSync(target).mtimeMs < cutoff) {
+          fs.rmSync(target, { recursive: true, force: true });
+          removed++;
+        } else {
+          kept++;
+        }
+      } catch (e) { /* ignore individual entries */ }
+    }
+    console.log(`[TorrentManager] Torrent store: kept ${kept}, pruned ${removed} (TTL ${ttlHours}h).`);
   } catch (e) {
     console.error('[TorrentManager] Error cleaning temporary WebTorrent files:', e.message);
   }
@@ -1638,25 +1683,26 @@ app.get('/api/stream', async (req, res) => {
 
     let active = activeTranscodes.get(cacheKey);
     if (!active) {
-      for (const [key, other] of activeTranscodes) {
-        if (key !== cacheKey && other.sourceKey === sourceKey) {
-          console.log(`[TranscodeCache] Retiring previous seek transcode ${key} for same source`);
-          other.destroy();
-          activeTranscodes.delete(key);
-        }
-      }
-      // Hard cap on concurrent transcodes (free tier has very little RAM/disk).
+      // Keep recent transcodes instead of retiring every other one for the
+      // same source: seeking back to an already-transcoded position resumes
+      // from the cache file instead of spawning FFmpeg again. The hard cap
+      // below still bounds processes and disk.
       const MAX_ACTIVE_TRANSCODES = parseInt(process.env.MAX_ACTIVE_TRANSCODES || '', 10) || 3;
       while (activeTranscodes.size >= MAX_ACTIVE_TRANSCODES) {
         let oldestKey = null;
         let oldestAt = Infinity;
+        let idleKey = null;
+        let idleAt = Infinity;
         for (const [key, other] of activeTranscodes) {
-          if (other.createdAt < oldestAt) { oldestAt = other.createdAt; oldestKey = key; }
+          const at = other.lastAccess || other.createdAt;
+          if (at < oldestAt) { oldestAt = at; oldestKey = key; }
+          if (other.clientsCount <= 0 && at < idleAt) { idleAt = at; idleKey = key; }
         }
-        if (!oldestKey) break;
-        console.log(`[TranscodeCache] Evicting oldest transcode ${oldestKey} (limit ${MAX_ACTIVE_TRANSCODES})`);
-        activeTranscodes.get(oldestKey).destroy();
-        activeTranscodes.delete(oldestKey);
+        const victimKey = idleKey || oldestKey;
+        if (!victimKey) break;
+        console.log(`[TranscodeCache] Evicting LRU transcode ${victimKey} (limit ${MAX_ACTIVE_TRANSCODES})`);
+        activeTranscodes.get(victimKey).destroy();
+        activeTranscodes.delete(victimKey);
       }
       let ffArgs = [];
       if (isTorrentStream) {
@@ -1722,6 +1768,8 @@ app.get('/api/stream', async (req, res) => {
     }
 
     active.clientsCount += 1;
+    active.lastAccess = Date.now();
+    active.resumeEncoding();
     if (active.idleTimeout) {
       clearTimeout(active.idleTimeout);
       active.idleTimeout = null;
@@ -1770,6 +1818,9 @@ app.get('/api/stream', async (req, res) => {
       reader.destroy();
 
       if (!active.destroyed && active.clientsCount <= 0) {
+        // Stop encoding while nobody is watching: the output written so far is
+        // kept, and a seek back to this position resumes instantly.
+        active.pauseEncoding();
         // Keep active transcode sessions alive for 30 minutes so that HTML5 video
         // pre-buffering (which closes TCP connections while playing out of buffer)
         // does not cause session destruction mid-stream.

@@ -1170,7 +1170,11 @@ export default function Player({
     if (!video || !currentVideo) return;
 
     const quality = qualityOverride || selectedQuality;
-    logDebug(`[Transcode] Seeking to: ${formatTime(seconds)} at quality ${quality}`);
+    // Quantize to whole seconds so seeking back to the same position reuses
+    // the transcode the server already produced instead of spawning FFmpeg
+    // again (the cache key includes the exact start value).
+    const seekStart = Math.max(0, Math.floor(seconds));
+    logDebug(`[Transcode] Seeking to: ${formatTime(seconds)} (start ${seekStart}) at quality ${quality}`);
     setIsBuffering(true);
     setLoaderMessage('Seeking transcoded stream...');
     // Ignore another seek while the current source is still loading.
@@ -1203,7 +1207,7 @@ export default function Player({
     video.addEventListener('error', releaseSourceLoad, { once: true });
     sourceLoadTimeoutRef.current = setTimeout(releaseSourceLoad, 10000);
 
-    setTranscodeStartTime(seconds);
+    setTranscodeStartTime(seekStart);
 
     // Reconstruct the URL with the start parameter
     let rawUrl = currentVideo.rawStreamUrl || currentVideo.streamUrl;
@@ -1241,9 +1245,9 @@ export default function Player({
       } catch (e) {}
 
       const target = `/api/torrent/stream?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${encodeURIComponent(fileIndex)}`;
-      newSrc = `/api/stream?url=${encodeURIComponent(target)}&transcode=true&vcodec=${encodeURIComponent(vcodec)}&acodec=${encodeURIComponent(acodec)}${qualityParam}&start=${seconds}`;
+      newSrc = `/api/stream?url=${encodeURIComponent(target)}&transcode=true&vcodec=${encodeURIComponent(vcodec)}&acodec=${encodeURIComponent(acodec)}${qualityParam}&start=${seekStart}`;
     } else {
-      newSrc = `/api/stream?url=${encodeURIComponent(rawUrl)}&transcode=true&vcodec=${encodeURIComponent(vcodec)}&acodec=${encodeURIComponent(acodec)}${qualityParam}&start=${seconds}`;
+      newSrc = `/api/stream?url=${encodeURIComponent(rawUrl)}&transcode=true&vcodec=${encodeURIComponent(vcodec)}&acodec=${encodeURIComponent(acodec)}${qualityParam}&start=${seekStart}`;
     }
 
     video.src = newSrc.startsWith('http://') || newSrc.startsWith('https://') ? newSrc : `${apiBaseUrl}${newSrc}`;
