@@ -117,7 +117,16 @@ export default function Controls({
 
     if (currentVideo?.service === 'google') {
       seekGDriveStream(seekTime);
-    } else if (needsTranscode) {
+    } else if (
+      needsTranscode ||
+      (selectedQuality && selectedQuality !== 'original') ||
+      transcodeStartTime > 0 ||
+      (video && video.src && video.src.includes('transcode=true')) ||
+      (currentVideo?.streamUrl && currentVideo.streamUrl.includes('transcode=true'))
+    ) {
+      // The source may be transcoded even when the probe reported a native
+      // codec (e.g. an .mkv container). Native currentTime seeks do not work on
+      // a growing fragmented-MP4 transcode, so always use the transcode path.
       seekTranscodedStream(seekTime);
     } else {
       if (video) video.currentTime = seekTime;

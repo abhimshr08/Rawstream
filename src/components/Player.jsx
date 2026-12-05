@@ -947,6 +947,18 @@ export default function Player({
     }
   }, [currentVideo, mediaDuration]);
 
+  // Single source of truth for "is the <video> currently showing a server
+  // transcode?". The probe can report a native codec while the Player still
+  // transcodes because of the container (e.g. .mkv), so props alone are not
+  // enough — also inspect the actual element source.
+  const isTranscodedPlayback = (video = videoRef.current) => (
+    !!needsTranscode ||
+    !!(selectedQuality && selectedQuality !== 'original') ||
+    transcodeStartTime > 0 ||
+    !!(video && video.src && video.src.includes('transcode=true')) ||
+    !!(currentVideo?.streamUrl && currentVideo.streamUrl.includes('transcode=true'))
+  );
+
   // Video Actions
   const togglePlay = () => {
     const video = videoRef.current;
@@ -976,7 +988,7 @@ export default function Player({
       debounceSeekGDrive(seekTime);
     } else {
       const duration = mediaDuration > 0 ? mediaDuration : video.duration;
-      const useTranscode = needsTranscode || (selectedQuality && selectedQuality !== 'original');
+      const useTranscode = isTranscodedPlayback(video);
       const currentTime = useTranscode 
         ? (transcodeStartTime + video.currentTime) 
         : video.currentTime;
@@ -1168,7 +1180,7 @@ export default function Player({
       logDebug(`Resuming playback from: ${formatTime(resumeTime)}`);
       if (currentVideo?.service === 'google') {
         debounceSeekGDrive(resumeTime);
-      } else if (needsTranscode || (selectedQuality && selectedQuality !== 'original')) {
+      } else if (isTranscodedPlayback()) {
         debounceSeekTranscoded(resumeTime);
       } else {
         const video = videoRef.current;
@@ -1183,7 +1195,7 @@ export default function Player({
     const video = videoRef.current;
     if (!video || !currentVideo || !session.token) return;
 
-    const useTranscode = needsTranscode || (selectedQuality && selectedQuality !== 'original');
+    const useTranscode = isTranscodedPlayback(video);
     let displayTime = video.currentTime;
     if (useTranscode) {
       displayTime = transcodeStartTime + video.currentTime;
@@ -1295,22 +1307,11 @@ export default function Player({
       ambientIntervalRef.current = setInterval(updateAmbientGlow, 100);
     }
 
-    // Black Video Frame Auto-Detection:
-    // If audio is playing (currentTime > 0.5 & !paused) but videoWidth === 0,
-    // Chrome is playing audio from an unsupported container (.mkv/.avi/.ts) without rendering video frames.
-    // Automatically trigger transcode mode to decode and stream H.264 video frames.
-    setTimeout(() => {
-      const v = videoRef.current;
-      if (v && !v.paused && v.currentTime > 0.5 && v.videoWidth === 0 && !useEmbed) {
-        logDebug('[Player] Audio is playing but videoWidth === 0 (unsupported video container/codec). Auto-enabling server transcode...');
-        addToast('Converting video format for full display...', 'info');
-        if (isTorrent && torrentPlayerMode === 'p2p' && !isStaticHost) {
-          setTorrentPlayerMode('server');
-        } else if (setSelectedQuality) {
-          setSelectedQuality('720p');
-        }
-      }
-    }, 1500);
+    // NOTE: Do not auto-switch quality/transcode here. A transient
+    // videoWidth === 0 while the first frame decodes used to force a 720p
+    // re-encode of an otherwise playable direct stream, which reloaded the
+    // source and stalled playback. Container/codec support is decided
+    // authoritatively by /api/probe and isNonNativeFormat().
   };
 
   const handlePause = () => {
@@ -1346,7 +1347,7 @@ export default function Player({
     setIsBuffering(false);
 
     let displayTime = video.currentTime;
-    if (needsTranscode) {
+    if (isTranscodedPlayback(video)) {
       displayTime = transcodeStartTime + video.currentTime;
     }
 
@@ -1616,7 +1617,16 @@ export default function Player({
     lastAcodecRef.current = acodec;
     lastUseEmbedRef.current = useEmbed;
 
-    if (isSameVideo && !streamUrlChanged && !transcodeChanged && !qualityChanged && !embedChanged) {
+    if (
+      isSameVideo &&
+      !streamUrlChanged &&
+      !transcodeChanged &&
+      !qualityChanged &&
+      !embedChanged &&
+      // A late-arriving codec from the probe only matters when we are building a
+      // transcode URL; a native stream does not need to be reloaded for it.
+      !(needsTranscode && vcodecChanged)
+    ) {
       logDebug('[Player useEffect] Same video and core stream parameters unchanged. Skipping source reload.');
       return;
     }
@@ -1666,7 +1676,7 @@ export default function Player({
       logDebug(`[Recovery] Auto-seeking recovered stream directly to: ${formatTime(autoSeekTime)}`);
       if (currentVideo.service === 'google') {
         seekGDriveStream(autoSeekTime);
-      } else if (needsTranscode || (selectedQuality && selectedQuality !== 'original')) {
+      } else if (isTranscodedPlayback()) {
         seekTranscodedStream(autoSeekTime);
       } else {
         video.src = currentVideo.streamUrl.startsWith('http://') || currentVideo.streamUrl.startsWith('https://') ? currentVideo.streamUrl : `${apiBaseUrl}${currentVideo.streamUrl}`;
@@ -1796,10 +1806,12 @@ export default function Player({
           attemptPlay();
         };
         video.addEventListener('canplay', onCanPlay, { once: true });
-        // Fallback: if canplay doesn't fire within 2.5 seconds, attempt play() anyway
+        // Fallback: if canplay doesn't fire within 2.5 seconds, attempt play()
+        // anyway. Keep the canplay listener attached — on a cold/slow torrent
+        // the data can arrive much later, and removing it here used to leave the
+        // player paused forever even though the media eventually became ready.
         playTimerId = setTimeout(() => {
           logDebug('[Player useEffect] canplay timeout reached — fallback triggering play().');
-          video.removeEventListener('canplay', onCanPlay);
           attemptPlay();
         }, 2500);
       }
@@ -1810,8 +1822,14 @@ export default function Player({
       playAttemptCancelled = true;
       if (playTimerId) clearTimeout(playTimerId);
       void syncPlaybackProgress();
-      video.removeAttribute('src');
-      video.load();
+      // IMPORTANT: do not remove video.src here. This cleanup also runs when
+      // dependencies change (e.g. the probe resolves vcodec='h264' moments
+      // after the source is set). The new effect run can legitimately decide to
+      // "skip source reload" because the stream URL/transcode mode did not
+      // change — removing the src in cleanup would then leave the element with
+      // no source at all (networkState=NETWORK_EMPTY) and playback would never
+      // start. The source is replaced explicitly in the effect body when needed
+      // and cleared on unmount below.
       clearTorrentWatchdog();
       clearServerTorrentWatchdog();
       clearBuffering();
@@ -1832,6 +1850,15 @@ export default function Player({
       isLoadingSourceRef.current = false;
       isSeekingRef.current = false;
       cancelPendingBuffering();
+      // Release the media resource when the player unmounts.
+      const video = videoRef.current;
+      if (video) {
+        try {
+          video.pause();
+          video.removeAttribute('src');
+          video.load();
+        } catch (e) { /* ignore */ }
+      }
     };
   }, []);
 
@@ -2181,7 +2208,7 @@ export default function Player({
           onLoadedMetadata={() => {
             const video = videoRef.current;
             if (video) {
-              const useTranscode = needsTranscode || (selectedQuality && selectedQuality !== 'original');
+              const useTranscode = isTranscodedPlayback(video);
               if (isFinite(video.duration) && video.duration > 0 && mediaDuration === 0) {
                 // For live transcoded streams, video.duration is ONLY the length of the transcoded chunk buffered so far.
                 // Never overwrite mediaDuration with live transcoded buffer lengths.

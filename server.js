@@ -87,6 +87,28 @@ async function getTorrentClient() {
       
       const PLACEHOLDER = { missing: 0, _isPlaceholder: true };
 
+      // A destroyed/GC'd torrent can briefly expose `pieces === null` while a
+      // tracker announce or status read is in flight. The stock `downloaded`
+      // getter dereferences `this.pieces.length` unconditionally, which throws
+      // from inside a timer and can wedge the download loop. Make it null-safe.
+      const downloadedDesc = TorrentClass && TorrentClass.prototype
+        ? Object.getOwnPropertyDescriptor(TorrentClass.prototype, 'downloaded')
+        : null;
+      if (downloadedDesc && downloadedDesc.get && !downloadedDesc.get.__patched) {
+        const origDownloaded = downloadedDesc.get;
+        const safeDownloaded = function () {
+          if (!this.pieces) return 0;
+          return origDownloaded.call(this);
+        };
+        safeDownloaded.__patched = true;
+        Object.defineProperty(TorrentClass.prototype, 'downloaded', {
+          configurable: true,
+          enumerable: downloadedDesc.enumerable,
+          get: safeDownloaded
+        });
+        console.log('[WebTorrent Patch] Successfully patched Torrent.downloaded');
+      }
+
       if (TorrentClass && TorrentClass.prototype && !TorrentClass.prototype._request?.__patched) {
         const orig = TorrentClass.prototype._request;
         TorrentClass.prototype._request = function (wire, index, hotswap) {
@@ -114,18 +136,24 @@ async function getTorrentClient() {
           if (!this.pieces || this.pieces.length === 0) {
             return origUpdateWire.call(this, wire);
           }
-          const hasNulls = this.pieces.some(p => p === null);
-          if (hasNulls) {
-            const tempPieces = this.pieces.map(p => p === null ? PLACEHOLDER : p);
-            const realPieces = this.pieces;
-            this.pieces = tempPieces;
-            try {
-              return origUpdateWire.call(this, wire);
-            } finally {
-              this.pieces = realPieces;
-            }
-          } else {
+          // Guard against re-entrancy: a nested call must not re-swap pieces and
+          // restore a placeholder array, which could leak a null/non-array
+          // `pieces` into tracker announces.
+          if (this.__rawstreamSwappingPieces) {
             return origUpdateWire.call(this, wire);
+          }
+          const hasNulls = this.pieces.some(p => p === null);
+          if (!hasNulls) {
+            return origUpdateWire.call(this, wire);
+          }
+          const realPieces = this.pieces;
+          this.__rawstreamSwappingPieces = true;
+          this.pieces = realPieces.map(p => p === null ? PLACEHOLDER : p);
+          try {
+            return origUpdateWire.call(this, wire);
+          } finally {
+            this.pieces = realPieces;
+            this.__rawstreamSwappingPieces = false;
           }
         };
         TorrentClass.prototype._updateWire.__patched = true;
@@ -710,16 +738,37 @@ class ActiveTranscode extends EventEmitter {
     this.fd = fs.openSync(cachePath, 'w');
     this.bytesWritten = 0;
     this.finished = false;
+    this.destroyed = false;
     this.clientsCount = 0;
     this.idleTimeout = null;
+    this.sourceKey = null;
+    this.createdAt = Date.now();
+    // Keep FFmpeg from racing the client and filling the (small) free-tier
+    // disk with the entire movie. It is paused once it is this far ahead of
+    // what the player has actually read, and resumed as playback catches up.
+    this.readOffset = 0;
+    this.paused = false;
+    this.maxAheadBytes = parseInt(process.env.TRANSCODE_MAX_AHEAD_BYTES || '', 10) || 96 * 1024 * 1024;
+  }
+
+  noteRead(offset) {
+    if (offset > this.readOffset) this.readOffset = offset;
+    if (this.paused && (this.bytesWritten - this.readOffset) < (this.maxAheadBytes / 2)) {
+      this.paused = false;
+      try { this.ff.stdout.resume(); } catch (e) {}
+    }
   }
 
   write(chunk) {
-    if (this.finished) return;
+    if (this.finished || this.destroyed) return;
     try {
       fs.writeSync(this.fd, chunk);
       this.bytesWritten += chunk.length;
       this.emit('write');
+      if (!this.paused && (this.bytesWritten - this.readOffset) > this.maxAheadBytes) {
+        this.paused = true;
+        try { this.ff.stdout.pause(); } catch (e) {}
+      }
     } catch (e) {
       console.error(`[TranscodeCache] Write error for cacheKey: ${this.cacheKey}:`, e.message);
     }
@@ -736,6 +785,8 @@ class ActiveTranscode extends EventEmitter {
   }
 
   destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
     this.finished = true;
     if (this.idleTimeout) {
       clearTimeout(this.idleTimeout);
@@ -814,6 +865,7 @@ class GrowingFileReader extends Readable {
           }
           if (bytesRead > 0) {
             this.readOffset += bytesRead;
+            this.activeTranscode.noteRead(this.readOffset);
             this.push(buffer.slice(0, bytesRead));
 
             if (this.endOffset !== null && this.readOffset > this.endOffset) {
@@ -1208,6 +1260,7 @@ app.get('/api/resolve', async (req, res) => {
 // Probing a torrent stream requires downloading pieces, so cache the result to
 // avoid repeating an expensive ffprobe every time the player reloads.
 const probeCache = new Map(); // key -> { value, expires }
+const inflightProbes = new Map(); // key -> Promise<result> (dedupe concurrent probes)
 const PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
 
 function getProbeCache(key) {
@@ -1268,50 +1321,71 @@ app.get('/api/probe', async (req, res) => {
     return;
   }
 
+  // The app probes once when a torrent loads and once more for duration. Without
+  // deduplication those two ffprobe processes download the same torrent pieces
+  // in parallel and starve the actual video stream. Share one in-flight probe.
+  let probePromise = inflightProbes.get(probeCacheKey);
+  if (!probePromise) {
+    probePromise = (async () => {
+      const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
+      console.log(`[Probe Log] resolvedUrl="${resolvedUrl}" isLocal=${isLocal}`);
+
+      // execFile (no shell) + argument array: the URL can never be interpreted as shell syntax.
+      const probeArgs = ['-v', 'error', '-show_format', '-show_streams', '-protocol_whitelist', FFMPEG_PROTOCOLS];
+      // Tag requests coming from our own FFmpeg/ffprobe so /api/torrent/stream can
+      // serve them a continuous stream while keeping the download window bounded.
+      if (!isLocal || resolvedUrl.includes('/api/torrent/stream')) {
+        probeArgs.push('-headers', `X-RawStream-FFmpeg: 1\r\nUser-Agent: ${ua}\r\n`);
+      }
+      // Bound how much ffprobe reads before it finds the stream headers.
+      probeArgs.push('-probesize', '5M', '-analyzeduration', '5M');
+      probeArgs.push('-of', 'json', resolvedUrl);
+
+      // Increase timeout when probing a raw torrent stream because piece
+      // retrieval can be slow; allow up to 90s for ffprobe to gather metadata.
+      const probeTimeout = resolvedUrl.includes('/api/torrent/stream') ? 90000 : 20000;
+      const { stdout } = await execFilePromise(FFPROBE, probeArgs, { timeout: probeTimeout });
+      const meta = JSON.parse(stdout);
+      const video = meta.streams.find(s => s.codec_type === 'video');
+      const audio = meta.streams.find(s => s.codec_type === 'audio');
+
+      const container   = meta.format.format_name || '';
+      const videoCodec  = video ? video.codec_name : '';
+      const audioCodec  = audio ? audio.codec_name : '';
+      const duration    = parseFloat(meta.format.duration) || 0;
+
+      const supportedContainers   = ['mp4','mov','webm','ogg','isom'];
+      const supportedVideoCodecs  = ['h264','vp8','vp9','av1'];
+      const supportedAudioCodecs  = ['aac','mp3','opus','vorbis'];
+
+      const containerSupported = supportedContainers.some(c => container.toLowerCase().includes(c));
+      const videoSupported     = supportedVideoCodecs.includes(videoCodec.toLowerCase());
+      const audioSupported     = supportedAudioCodecs.includes(audioCodec.toLowerCase());
+      const needsTranscode     = !containerSupported || !videoSupported || !audioSupported;
+
+      const result = { needsTranscode, container, videoCodec, audioCodec, duration, videoSupported, audioSupported, containerSupported };
+      setProbeCache(probeCacheKey, result);
+      // Remember the resolved duration for this torrent so /api/torrent/info can
+      // answer instantly next time without another metadata probe.
+      try {
+        const parsedProbe = new URL(resolvedUrl);
+        const probeHash = parsedProbe.searchParams.get('infoHash');
+        if (probeHash) updateCachedTorrentDuration(probeHash, duration);
+      } catch (e) { /* not a torrent stream */ }
+      return result;
+    })();
+    inflightProbes.set(probeCacheKey, probePromise);
+    probePromise.finally(() => {
+      if (inflightProbes.get(probeCacheKey) === probePromise) inflightProbes.delete(probeCacheKey);
+    }).catch(() => {});
+  }
+
   try {
-    const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
-    console.log(`[Probe Log] resolvedUrl="${resolvedUrl}" isLocal=${isLocal}`);
-
-    // execFile (no shell) + argument array: the URL can never be interpreted as shell syntax.
-    const probeArgs = ['-v', 'error', '-show_format', '-show_streams', '-protocol_whitelist', FFMPEG_PROTOCOLS];
-    if (!isLocal) probeArgs.push('-headers', `User-Agent: ${ua}\r\n`);
-    probeArgs.push('-of', 'json', resolvedUrl);
-
-    // Increase timeout when probing a raw torrent stream because piece
-    // retrieval can be slow; allow up to 90s for ffprobe to gather metadata.
-    const probeTimeout = resolvedUrl.includes('/api/torrent/stream') ? 90000 : 20000;
-    const { stdout } = await execFilePromise(FFPROBE, probeArgs, { timeout: probeTimeout });
-    const meta = JSON.parse(stdout);
-    const video = meta.streams.find(s => s.codec_type === 'video');
-    const audio = meta.streams.find(s => s.codec_type === 'audio');
-
-    const container   = meta.format.format_name || '';
-    const videoCodec  = video ? video.codec_name : '';
-    const audioCodec  = audio ? audio.codec_name : '';
-    const duration    = parseFloat(meta.format.duration) || 0;
-
-    const supportedContainers   = ['mp4','mov','webm','ogg','isom'];
-    const supportedVideoCodecs  = ['h264','vp8','vp9','av1'];
-    const supportedAudioCodecs  = ['aac','mp3','opus','vorbis'];
-
-    const containerSupported = supportedContainers.some(c => container.toLowerCase().includes(c));
-    const videoSupported     = supportedVideoCodecs.includes(videoCodec.toLowerCase());
-    const audioSupported     = supportedAudioCodecs.includes(audioCodec.toLowerCase());
-    const needsTranscode     = !containerSupported || !videoSupported || !audioSupported;
-
-    const result = { needsTranscode, container, videoCodec, audioCodec, duration, videoSupported, audioSupported, containerSupported };
-    setProbeCache(probeCacheKey, result);
-    // Remember the resolved duration for this torrent so /api/torrent/info can
-    // answer instantly next time without another metadata probe.
-    try {
-      const parsedProbe = new URL(resolvedUrl);
-      const probeHash = parsedProbe.searchParams.get('infoHash');
-      if (probeHash) updateCachedTorrentDuration(probeHash, duration);
-    } catch (e) { /* not a torrent stream */ }
+    const result = await probePromise;
     res.json(result);
   } catch (err) {
     console.error('[Probe] Error probing URL:', err.message);
-    
+
     // Smart fallback for torrent streams to ensure audio always plays
     if (targetUrl && targetUrl.includes('/api/torrent/stream')) {
       let torrentExt = '';
@@ -1330,16 +1404,23 @@ app.get('/api/probe', async (req, res) => {
         console.error('[Probe] Failed to parse torrent info for fallback:', e.message);
       }
 
-      console.log(`[Probe] Torrent probe failed/timed out. Applying smart fallback for ext: ${torrentExt}`);
+      // Do NOT blindly force a transcode when the probe times out. A slow
+      // torrent that is a plain .mp4/.webm can be played natively by the
+      // browser; forcing a transcode only adds an FFmpeg stage that also has to
+      // wait on the same slow pieces, so nothing ever reaches the player. Only
+      // containers the browser genuinely cannot demux need the transcode path.
+      const nativeContainers = ['.mp4', '.m4v', '.mov', '.webm'];
+      const fallbackNeedsTranscode = torrentExt ? !nativeContainers.includes(torrentExt) : true;
+      console.log(`[Probe] Torrent probe failed/timed out. Applying smart fallback for ext: ${torrentExt || '(unknown)'} -> needsTranscode=${fallbackNeedsTranscode}`);
       res.json({
-        needsTranscode: true,
-        container: 'mp4',
+        needsTranscode: fallbackNeedsTranscode,
+        container: (torrentExt || '.mp4').replace('.', ''),
         videoCodec: 'h264',
         audioCodec: 'aac',
         duration: 0,
         videoSupported: true,
         audioSupported: true,
-        containerSupported: true
+        containerSupported: nativeContainers.includes(torrentExt)
       });
       return;
     }
@@ -1406,9 +1487,12 @@ app.get('/api/stream', async (req, res) => {
     const isTorrentStream = resolvedUrl.includes('/api/torrent/stream');
     const sourceVideoCodec = (vcodec || '').toLowerCase();
     const sourceAudioCodec = (acodec || '').toLowerCase();
-    // Default to stream copy unless codec is explicitly unsupported (like HEVC h265)
-    const canCopyVideo = !isSeeking && !unsupportedVideo.includes(sourceVideoCodec);
-    const canCopyAudio = !isSeeking && !unsupportedAudio.includes(sourceAudioCodec);
+    // Seeking must NOT force a full re-encode. On a free 0.1-CPU host a 1080p
+    // libx264 encode can never keep up with realtime playback, which is why
+    // every forward seek used to stall forever. Input-side `-ss` + stream copy
+    // is fast and keeps timestamps aligned.
+    const canCopyVideo = !unsupportedVideo.includes(sourceVideoCodec);
+    const canCopyAudio = !unsupportedAudio.includes(sourceAudioCodec);
 
     let vopts = [];
     if (targetQuality === '720p') {
@@ -1422,7 +1506,7 @@ app.get('/api/stream', async (req, res) => {
       // decode HEVC/H.264 via platform decoders, so copy + remux is the fix.
       // Only re-encode codecs no browser can decode at all.
       const hardUnsupported = ['vc1', 'mpeg2video', 'theora'];
-      const canRemux = !isSeeking && !hardUnsupported.includes(sourceVideoCodec);
+      const canRemux = !hardUnsupported.includes(sourceVideoCodec);
       const isHevc = sourceVideoCodec === 'hevc' || sourceVideoCodec === 'h265';
       vopts = canRemux
         ? ['-c:v', 'copy', ...(isHevc ? ['-tag:v', 'hvc1'] : [])]
@@ -1444,9 +1528,33 @@ app.get('/api/stream', async (req, res) => {
 
     const cacheKey = crypto.createHash('md5').update(`${resolvedUrl}_${targetQuality}_${startT}_${vcodec || ''}_${acodec || ''}`).digest('hex');
     const cachePath = path.join(CACHE_DIR, `${cacheKey}.mp4`);
+    // Identifies the same source regardless of seek position. Used to retire the
+    // previous seek transcode so repeated seeks do not accumulate FFmpeg
+    // processes and multi-hundred-MB cache files.
+    const sourceKey = crypto.createHash('md5').update(`${resolvedUrl}_${targetQuality}_${vcodec || ''}_${acodec || ''}`).digest('hex');
 
     let active = activeTranscodes.get(cacheKey);
     if (!active) {
+      for (const [key, other] of activeTranscodes) {
+        if (key !== cacheKey && other.sourceKey === sourceKey) {
+          console.log(`[TranscodeCache] Retiring previous seek transcode ${key} for same source`);
+          other.destroy();
+          activeTranscodes.delete(key);
+        }
+      }
+      // Hard cap on concurrent transcodes (free tier has very little RAM/disk).
+      const MAX_ACTIVE_TRANSCODES = parseInt(process.env.MAX_ACTIVE_TRANSCODES || '', 10) || 3;
+      while (activeTranscodes.size >= MAX_ACTIVE_TRANSCODES) {
+        let oldestKey = null;
+        let oldestAt = Infinity;
+        for (const [key, other] of activeTranscodes) {
+          if (other.createdAt < oldestAt) { oldestAt = other.createdAt; oldestKey = key; }
+        }
+        if (!oldestKey) break;
+        console.log(`[TranscodeCache] Evicting oldest transcode ${oldestKey} (limit ${MAX_ACTIVE_TRANSCODES})`);
+        activeTranscodes.get(oldestKey).destroy();
+        activeTranscodes.delete(oldestKey);
+      }
       let ffArgs = [];
       if (isTorrentStream) {
         ffArgs = [
@@ -1454,7 +1562,7 @@ app.get('/api/stream', async (req, res) => {
           '-probesize', '512k',
           '-analyzeduration', '1M',
           ...(startT && startT !== '0' ? ['-ss', startT] : []),
-          '-headers', `User-Agent: ${ua}\r\n`,
+          '-headers', `X-RawStream-FFmpeg: 1\r\nUser-Agent: ${ua}\r\n`,
           '-protocol_whitelist', FFMPEG_PROTOCOLS, '-i', resolvedUrl,
           ...vopts, ...aopts,
           '-avoid_negative_ts', 'make_zero',
@@ -1475,7 +1583,7 @@ app.get('/api/stream', async (req, res) => {
         }
         ffArgs = isLocal
           ? [...inputArgs, '-protocol_whitelist', FFMPEG_PROTOCOLS, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', '-async', '1', '-vsync', 'cfr', '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-']
-          : [...inputArgs, '-headers', `User-Agent: ${ua}\r\n`, '-protocol_whitelist', FFMPEG_PROTOCOLS, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', '-async', '1', '-vsync', 'cfr', '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-'];
+          : [...inputArgs, '-headers', `X-RawStream-FFmpeg: 1\r\nUser-Agent: ${ua}\r\n`, '-protocol_whitelist', FFMPEG_PROTOCOLS, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', '-async', '1', '-vsync', 'cfr', '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-'];
       }
 
       console.log(`[TranscodeCache] Starting new FFmpeg for cacheKey: ${cacheKey}. Args:`, ffArgs.join(' '));
@@ -1485,6 +1593,7 @@ app.get('/api/stream', async (req, res) => {
       }
       active = new ActiveTranscode(cacheKey, cachePath, ff);
       active.isTorrent = isTorrentStream;
+      active.sourceKey = sourceKey;
       activeTranscodes.set(cacheKey, active);
 
       ff.stdout.on('data', (chunk) => {
@@ -1551,11 +1660,13 @@ app.get('/api/stream', async (req, res) => {
     reader.pipe(res);
 
     req.on('close', () => {
-      active.clientsCount -= 1;
-      console.log(`[TranscodeCache] Client disconnected from cacheKey: ${cacheKey}. Remaining clients: ${active.clientsCount}`);
+      if (!active.destroyed) {
+        active.clientsCount -= 1;
+        console.log(`[TranscodeCache] Client disconnected from cacheKey: ${cacheKey}. Remaining clients: ${active.clientsCount}`);
+      }
       reader.destroy();
 
-      if (active.clientsCount <= 0) {
+      if (!active.destroyed && active.clientsCount <= 0) {
         // Keep active transcode sessions alive for 30 minutes so that HTML5 video
         // pre-buffering (which closes TCP connections while playing out of buffer)
         // does not cause session destruction mid-stream.
@@ -1564,7 +1675,7 @@ app.get('/api/stream', async (req, res) => {
         active.idleTimeout = setTimeout(() => {
           console.log(`[TranscodeCache] Idle timeout triggered. Cleaning up cacheKey: ${cacheKey}`);
           active.destroy();
-          activeTranscodes.delete(cacheKey);
+          if (activeTranscodes.get(cacheKey) === active) activeTranscodes.delete(cacheKey);
         }, timeoutMs);
       }
     });
@@ -1767,11 +1878,10 @@ app.get('/api/torrent/stream', async (req, res) => {
       return;
     }
     console.log('[TorrentStream] Serving file:', file.name, 'length:', file.length);
-    try {
-      file.select();
-    } catch (e) {
-      console.warn('[TorrentStream] file.select() warning:', e.message);
-    }
+    // NOTE: deliberately do NOT call file.select() here. It selects every piece
+    // of the file, so the server starts downloading the whole multi-GB torrent
+    // even though the client only asked for a small range. The bounded sliding
+    // window below selects only the pieces actually needed.
 
     const entry = activeTorrents.get(infoHash.toLowerCase());
     if (entry) entry.lastAccessed = Date.now();
@@ -1799,92 +1909,158 @@ app.get('/api/torrent/stream', async (req, res) => {
     const contentType = mimeTypes[ext] || 'application/octet-stream';
     res.setHeader('Content-Type', contentType);
 
-    let range = req.headers.range;
-    if (range) {
-      const parts = range.replace(/bytes=/, "").split("-");
-      const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : file.length - 1;
-      const chunksize = (end - start) + 1;
+    // ── Range handling ────────────────────────────────────────────────────────
+    // A browser opens a video with `Range: bytes=0-` and seeks with
+    // `Range: bytes=<offset>-`. WebTorrent's FileIterator selects the *entire*
+    // requested range for download, so honouring an open-ended range literally
+    // makes the server queue the whole (multi-GB) remainder. On a free host
+    // that exhausts disk/bandwidth and the worker dies (502) or playback stalls.
+    //
+    // Browsers are therefore served bounded chunks and re-request the next
+    // chunk as they play. FFmpeg/ffprobe (tagged with a custom header) need a
+    // continuous stream, so they keep the full range but get a bounded sliding
+    // download window instead.
+    const isFfmpeg = req.headers['x-rawstream-ffmpeg'] === '1';
+    const MAX_BROWSER_CHUNK = 32 * 1024 * 1024; // 32MB per browser response
+    const LOOKAHEAD_BYTES = 64 * 1024 * 1024;   // keep ~64MB queued ahead
 
-      res.status(206);
-      res.setHeader('Content-Range', `bytes ${start}-${end}/${file.length}`);
-      res.setHeader('Content-Length', chunksize);
+    const rangeHeader = req.headers.range;
+    let start = 0;
+    let requestedEnd = file.length - 1;
+    let explicitEnd = false;
 
-      console.log(`[TorrentStream] Range stream: bytes ${start}-${end}/${file.length}`);
-
-      // Calculate sliding lookahead window (64MB)
-      const fileOffset = file.offset || 0;
-      const absoluteStart = fileOffset + start;
-      const startPiece = Math.floor(absoluteStart / torrent.pieceLength);
-      const lookaheadBytes = 64 * 1024 * 1024; // 64MB lookahead
-      const endPiece = Math.min(
-        torrent.pieces.length - 1,
-        Math.floor((absoluteStart + lookaheadBytes) / torrent.pieceLength)
-      );
-
-      try {
-        const fileStartPiece = Math.floor((file.offset || 0) / torrent.pieceLength);
-        const fileEndPiece = Math.floor(((file.offset || 0) + file.length - 1) / torrent.pieceLength);
-
-        const extName = path.extname(file.name).toLowerCase();
-        const needsEndPieces = ['.mp4', '.mkv', '.avi', '.mov', '.webm'].includes(extName);
-        // Urgent highest priority (255) for file start pieces (first 8 pieces)
-        torrent.select(fileStartPiece, Math.min(torrent.pieces.length - 1, fileStartPiece + 8), 255);
-        if (needsEndPieces) {
-          // Request end pieces for moov atom (MP4) or Cues/SeekHead index (MKV/WebM/AVI)
-          torrent.select(Math.max(0, fileEndPiece - 6), fileEndPiece, 255);
-        }
-        
-        // Maximum priority (255) for immediate 8MB window around active seek target
-        const immediateEndPiece = Math.min(torrent.pieces.length - 1, Math.floor((absoluteStart + 8 * 1024 * 1024) / torrent.pieceLength));
-        torrent.select(startPiece, immediateEndPiece, 255);
-
-        // High priority (10) for sliding lookahead window (64MB)
-        torrent.select(startPiece, endPiece, 10);
-      } catch (err) {
-        console.error('[TorrentStream] Failed to select lookahead range:', err.message);
+    if (rangeHeader) {
+      const parts = rangeHeader.replace(/bytes=/, '').split('-');
+      const parsedStart = parseInt(parts[0], 10);
+      if (Number.isFinite(parsedStart)) start = parsedStart;
+      if (parts[1] !== undefined && parts[1] !== '') {
+        const parsedEnd = parseInt(parts[1], 10);
+        if (Number.isFinite(parsedEnd)) { requestedEnd = parsedEnd; explicitEnd = true; }
       }
+    }
 
-      const stream = file.createReadStream({ start, end });
-      
-      stream.on('error', (err) => {
-        if (err.message && err.message.includes('prematurely')) return;
-        console.error('[TorrentStream Range Error]', err.message);
-      });
+    if (start < 0) start = 0;
+    if (start >= file.length) {
+      res.status(416);
+      res.setHeader('Content-Range', `bytes */${file.length}`);
+      res.end();
+      return;
+    }
+    requestedEnd = Math.min(requestedEnd, file.length - 1);
+    if (requestedEnd < start) requestedEnd = file.length - 1;
 
-      stream.pipe(res);
+    let servedEnd = requestedEnd;
+    if (rangeHeader && !isFfmpeg) {
+      const wantsWholeRest = !explicitEnd || (requestedEnd - start + 1) > MAX_BROWSER_CHUNK;
+      if (wantsWholeRest) {
+        servedEnd = Math.min(requestedEnd, start + MAX_BROWSER_CHUNK - 1);
+      }
+    }
 
-      req.on('close', () => {
-        stream.destroy();
-      });
+    const fileOffset = file.offset || 0;
+    const pieceLength = torrent.pieceLength || 1;
+    const lastPiece = torrent.pieces.length - 1;
+    const absStart = fileOffset + start;
+    const absServedEnd = fileOffset + servedEnd;
+    const startPiece = Math.max(0, Math.min(lastPiece, Math.floor(absStart / pieceLength)));
+    const servedEndPiece = Math.max(startPiece, Math.min(lastPiece, Math.floor(absServedEnd / pieceLength)));
+
+    if (rangeHeader) {
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${servedEnd}/${file.length}`);
+      res.setHeader('Content-Length', servedEnd - start + 1);
+      console.log(`[TorrentStream] Range stream: bytes ${start}-${servedEnd}/${file.length}${isFfmpeg ? ' (ffmpeg)' : ''}${servedEnd !== requestedEnd ? ' [capped]' : ''}`);
     } else {
       res.status(200);
-      res.setHeader('Content-Length', file.length);
-
-      console.log(`[TorrentStream] Full stream`);
-
-      // Select full file range for downloads
-      const fileOffset = file.offset || 0;
-      const startPiece = Math.floor(fileOffset / torrent.pieceLength);
-      const endPiece = Math.floor((fileOffset + file.length - 1) / torrent.pieceLength);
-      try {
-        torrent.select(startPiece, endPiece, 1);
-      } catch (err) {
-        console.error('[TorrentStream] Failed to select full file pieces:', err.message);
-      }
-
-      const stream = file.createReadStream();
-
-      stream.on('error', (err) => {
-        console.error('[TorrentStream Full Error]', err.message);
-      });
-
-      stream.pipe(res);
-
-      req.on('close', () => {
-        stream.destroy();
-      });
+      res.setHeader('Content-Length', file.length - start);
+      console.log(`[TorrentStream] Full stream from byte ${start}${isFfmpeg ? ' (ffmpeg)' : ''}`);
     }
+
+    // Always prioritise the container index: file start (headers) and file tail
+    // (MP4 moov / MKV cues) so seeking is possible as soon as playback starts.
+    const fileStartPiece = Math.max(0, Math.floor(fileOffset / pieceLength));
+    const fileEndPiece = Math.max(0, Math.min(lastPiece, Math.floor((fileOffset + file.length - 1) / pieceLength)));
+    const needsEndPieces = ['.mp4', '.mkv', '.avi', '.mov', '.webm'].includes(path.extname(file.name).toLowerCase());
+    try {
+      // Only fetch the container header on the initial request; a mid-file seek
+      // does not need it and it would compete with the seek window.
+      if (start < 8 * 1024 * 1024) {
+        torrent.select(fileStartPiece, Math.min(lastPiece, fileStartPiece + 8), 255);
+      }
+      // The tail (moov/cues) is only needed until it has been verified once.
+      if (needsEndPieces && !(torrent.bitfield && torrent.bitfield.get(fileEndPiece))) {
+        torrent.select(Math.max(0, fileEndPiece - 6), fileEndPiece, 255);
+      }
+    } catch (err) {
+      console.error('[TorrentStream] Failed to select index pieces:', err.message);
+    }
+
+    // Only FFmpeg needs the full-range guard: its FileIterator selects the whole
+    // remaining file. Browsers are already bounded to a 32MB chunk, so the
+    // iterator's own selection is exactly the right size and must be kept — it
+    // is what gives the torrent engine a healthy number of pieces to request.
+    const useBoundedWindow = isFfmpeg;
+
+    // Bounded sliding window of pieces kept ahead of the read cursor.
+    let windowStart = startPiece;
+    let windowEnd = Math.min(
+      servedEndPiece,
+      Math.max(startPiece, Math.floor((absStart + LOOKAHEAD_BYTES) / pieceLength))
+    );
+    try {
+      const immediateEnd = Math.min(servedEndPiece, Math.floor((absStart + 8 * 1024 * 1024) / pieceLength));
+      torrent.select(startPiece, immediateEnd, 255);
+      if (windowEnd > immediateEnd) torrent.select(immediateEnd + 1, windowEnd, 10);
+    } catch (err) {
+      console.error('[TorrentStream] Failed to select lookahead range:', err.message);
+    }
+
+    const stream = file.createReadStream({ start, end: servedEnd });
+
+    if (useBoundedWindow) {
+      // FileIterator selected the whole [startPiece..servedEndPiece] range at
+      // priority 1. For FFmpeg that range is the entire remainder of the file,
+      // so drop it and rely on the bounded window above plus the iterator's
+      // on-demand critical reads.
+      try {
+        if (typeof torrent._deselect === 'function') {
+          torrent._deselect(startPiece, servedEndPiece, true);
+        }
+      } catch (err) { /* private API; harmless if unavailable */ }
+    }
+
+    let bytesRead = 0;
+    stream.on('data', (chunk) => {
+      bytesRead += chunk.length;
+      const absPos = absStart + bytesRead;
+      const curPiece = Math.floor(absPos / pieceLength);
+      const nextEnd = Math.min(servedEndPiece, Math.floor((absPos + LOOKAHEAD_BYTES) / pieceLength));
+      try {
+        if (nextEnd > windowEnd) {
+          torrent.select(windowEnd + 1, nextEnd, 10);
+          windowEnd = nextEnd;
+        }
+        if (useBoundedWindow) {
+          const nextStart = Math.max(startPiece, curPiece - 1);
+          if (nextStart > windowStart) {
+            torrent.deselect(windowStart, nextStart - 1);
+            windowStart = nextStart;
+          }
+        }
+      } catch (err) { /* ignore selection races */ }
+    });
+
+    stream.on('error', (err) => {
+      if (err.message && err.message.includes('prematurely')) return;
+      console.error('[TorrentStream Range Error]', err.message);
+    });
+
+    stream.pipe(res);
+
+    req.on('close', () => {
+      stream.destroy();
+    });
+
 
   } catch (err) {
     console.error('[TorrentStream Error]', err.message);
