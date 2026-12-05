@@ -230,6 +230,99 @@ function cleanOldTorrents() {
   }
 }
 
+// ─── Persistent torrent metadata cache ────────────────────────────────────────
+// Resolving torrent metadata over P2P is the slowest part of loading (tens of
+// seconds on a small cloud box). Once we have the file list, keep it so repeat
+// loads and process restarts can render the player instantly. The media itself
+// is still streamed live from peers; this only avoids re-resolving metadata.
+const TORRENT_META_CACHE_FILE = 'torrent-meta.json';
+const TORRENT_META_MAX_ENTRIES = 250;
+let torrentMetaCache = null;
+
+function loadTorrentMetaCache() {
+  if (torrentMetaCache) return torrentMetaCache;
+  const loaded = readJsonFile(TORRENT_META_CACHE_FILE, {});
+  torrentMetaCache = loaded && typeof loaded === 'object' ? loaded : {};
+  return torrentMetaCache;
+}
+
+function getCachedTorrentMeta(infoHash) {
+  if (!infoHash) return null;
+  const cache = loadTorrentMetaCache();
+  const entry = cache[infoHash.toLowerCase()];
+  return entry && Array.isArray(entry.files) && entry.files.length > 0 ? entry : null;
+}
+
+let _torrentMetaWriteTimer = null;
+function persistTorrentMetaCache() {
+  if (!torrentMetaCache) return;
+  try {
+    writeJsonFile(TORRENT_META_CACHE_FILE, torrentMetaCache);
+  } catch (err) {
+    console.warn('[TorrentCache] Local write failed:', err.message);
+    return;
+  }
+  // Mirror to Postgres (debounced) so the cache survives a redeploy/restart.
+  if (!dbPool) return;
+  if (_torrentMetaWriteTimer) clearTimeout(_torrentMetaWriteTimer);
+  _torrentMetaWriteTimer = setTimeout(() => {
+    _torrentMetaWriteTimer = null;
+    void queueDocumentWrite(TORRENT_META_CACHE_FILE, torrentMetaCache);
+  }, 1500);
+}
+
+function saveTorrentMeta(infoHash, meta) {
+  if (!infoHash || !meta || !Array.isArray(meta.files) || meta.files.length === 0) return;
+  const cache = loadTorrentMetaCache();
+  const key = infoHash.toLowerCase();
+  const existing = cache[key] || {};
+  cache[key] = {
+    name: meta.name || existing.name || 'Torrent',
+    infoHash: key,
+    duration: Number(meta.duration) || existing.duration || 0,
+    files: meta.files,
+    savedAt: Date.now()
+  };
+
+  const keys = Object.keys(cache);
+  if (keys.length > TORRENT_META_MAX_ENTRIES) {
+    keys.sort((a, b) => (cache[a].savedAt || 0) - (cache[b].savedAt || 0));
+    for (const oldKey of keys.slice(0, keys.length - TORRENT_META_MAX_ENTRIES)) {
+      delete cache[oldKey];
+    }
+  }
+  persistTorrentMetaCache();
+}
+
+function updateCachedTorrentDuration(infoHash, duration) {
+  if (!infoHash || !isFinite(duration) || duration <= 0) return;
+  const cache = loadTorrentMetaCache();
+  const key = infoHash.toLowerCase();
+  if (!cache[key] || cache[key].duration === duration) return;
+  cache[key].duration = duration;
+  persistTorrentMetaCache();
+}
+
+function extractInfoHash(source) {
+  try {
+    if (typeof source === 'string') {
+      const trimmed = source.trim();
+      // Raw infoHash
+      if (/^[a-fA-F0-9]{40}$/.test(trimmed)) return trimmed.toLowerCase();
+      // Magnet URI — read the btih directly (parseTorrent is async for magnets)
+      const match = trimmed.match(/xt=urn:btih:([a-zA-Z0-9]+)/i);
+      if (match && /^[a-fA-F0-9]{40}$/.test(match[1])) {
+        return match[1].toLowerCase();
+      }
+    }
+    const parsed = parseTorrent(source);
+    if (parsed && typeof parsed.then === 'function') return null;
+    return parsed && parsed.infoHash ? parsed.infoHash.toLowerCase() : null;
+  } catch (e) {
+    return null;
+  }
+}
+
 // Fetch .torrent file from public caches to bypass P2P metadata resolution delays
 async function fetchTorrentFromCaches(infoHash) {
   const cleanHash = infoHash.trim().toUpperCase();
@@ -242,7 +335,7 @@ async function fetchTorrentFromCaches(infoHash) {
   const fetchOne = async (url) => {
     console.log(`[TorrentManager] Parallel fetch from cache: ${url}`);
     const controller = new AbortController();
-    const id = setTimeout(() => controller.abort(), 2500); // Fast 2.5s timeout
+    const id = setTimeout(() => controller.abort(), 1500); // Fast timeout; never block P2P fallback
     try {
       const res = await fetch(url, {
         signal: controller.signal,
@@ -1112,6 +1205,29 @@ app.get('/api/resolve', async (req, res) => {
 
 // ─── /api/probe ────────────────────────────────────────────────────────────────
 // Probe video codecs using ffprobe (for OneDrive / local files).
+// Probing a torrent stream requires downloading pieces, so cache the result to
+// avoid repeating an expensive ffprobe every time the player reloads.
+const probeCache = new Map(); // key -> { value, expires }
+const PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
+
+function getProbeCache(key) {
+  const hit = probeCache.get(key);
+  if (!hit) return null;
+  if (hit.expires < Date.now()) {
+    probeCache.delete(key);
+    return null;
+  }
+  return hit.value;
+}
+
+function setProbeCache(key, value) {
+  if (probeCache.size > 500) {
+    const oldest = probeCache.keys().next().value;
+    if (oldest !== undefined) probeCache.delete(oldest);
+  }
+  probeCache.set(key, { value, expires: Date.now() + PROBE_CACHE_TTL_MS });
+}
+
 app.get('/api/probe', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -1144,6 +1260,14 @@ app.get('/api/probe', async (req, res) => {
   resolvedUrl = checked.url;
   const isLocal = checked.isLocal;
 
+  const probeCacheKey = resolvedUrl;
+  const cachedProbe = getProbeCache(probeCacheKey);
+  if (cachedProbe) {
+    console.log(`[Probe] Cache hit: ${probeCacheKey}`);
+    res.json({ ...cachedProbe, cached: true });
+    return;
+  }
+
   try {
     const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
     console.log(`[Probe Log] resolvedUrl="${resolvedUrl}" isLocal=${isLocal}`);
@@ -1175,7 +1299,16 @@ app.get('/api/probe', async (req, res) => {
     const audioSupported     = supportedAudioCodecs.includes(audioCodec.toLowerCase());
     const needsTranscode     = !containerSupported || !videoSupported || !audioSupported;
 
-    res.json({ needsTranscode, container, videoCodec, audioCodec, duration, videoSupported, audioSupported, containerSupported });
+    const result = { needsTranscode, container, videoCodec, audioCodec, duration, videoSupported, audioSupported, containerSupported };
+    setProbeCache(probeCacheKey, result);
+    // Remember the resolved duration for this torrent so /api/torrent/info can
+    // answer instantly next time without another metadata probe.
+    try {
+      const parsedProbe = new URL(resolvedUrl);
+      const probeHash = parsedProbe.searchParams.get('infoHash');
+      if (probeHash) updateCachedTorrentDuration(probeHash, duration);
+    } catch (e) { /* not a torrent stream */ }
+    res.json(result);
   } catch (err) {
     console.error('[Probe] Error probing URL:', err.message);
     
@@ -1512,6 +1645,22 @@ app.all('/api/torrent/info', async (req, res) => {
       torrentSource = torrentUrl;
     }
 
+    // Fast path: if we have seen this torrent before, answer immediately with the
+    // cached file list instead of waiting on P2P metadata resolution.
+    const requestedHash = extractInfoHash(torrentSource);
+    const cached = getCachedTorrentMeta(requestedHash);
+    if (cached) {
+      console.log(`[TorrentInfo] Cache hit for ${requestedHash} — returning instantly`);
+      res.json({
+        name: cached.name,
+        infoHash: cached.infoHash || requestedHash,
+        duration: cached.duration || 0,
+        files: cached.files,
+        cached: true
+      });
+      return;
+    }
+
     const torrent = await addTorrent(torrentSource);
     const files = torrent.files.map((file, idx) => ({
       name: file.name,
@@ -1520,39 +1669,17 @@ app.all('/api/torrent/info', async (req, res) => {
       index: idx
     }));
 
-    const isVideoFile = (filename) => {
-      const ext = path.extname(filename || '').toLowerCase();
-      return ['.mp4', '.mkv', '.avi', '.webm', '.mov', '.m4v', '.ts', '.flv'].includes(ext);
-    };
-
-    // Quick duration probe for primary video file
-    let probedDuration = 0;
-    try {
-      const videoFiles = torrent.files.filter(f => isVideoFile(f.name));
-      const targetFile = videoFiles.length > 0 ? videoFiles[0] : torrent.files[0];
-      const targetIndex = targetFile ? torrent.files.indexOf(targetFile) : 0;
-      const streamUrl = `http://127.0.0.1:${PORT}/api/torrent/stream?infoHash=${torrent.infoHash}&fileIndex=${targetIndex}`;
-      
-      const { stdout } = await execFilePromise(
-        FFPROBE,
-        ['-v', 'error', '-protocol_whitelist', FFMPEG_PROTOCOLS, '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', streamUrl],
-        { timeout: 4000 }
-      );
-      const parsed = parseFloat(stdout.trim());
-      if (!isNaN(parsed) && parsed > 0) {
-        probedDuration = parsed;
-        console.log(`[TorrentInfo] Fast probed stream duration: ${probedDuration.toFixed(1)}s`);
-      }
-    } catch (e) {
-      console.warn('[TorrentInfo] Quick duration probe skipped:', e.message);
-    }
-
-    res.json({
+    const payload = {
       name: torrent.name,
       infoHash: torrent.infoHash,
-      duration: probedDuration,
+      duration: 0,
       files
-    });
+    };
+
+    // Persist the file list right away so the next load is instant. Duration is
+    // filled in later by /api/probe (which the player already calls) and cached.
+    saveTorrentMeta(torrent.infoHash, payload);
+    res.json(payload);
   } catch (err) {
     console.error('[TorrentInfo Error]', err.message);
     res.status(500).json({ error: err.message });
@@ -1772,7 +1899,7 @@ app.get('/api/torrent/stream', async (req, res) => {
 // Postgres, the same documents are mirrored to a durable table and restored on
 // boot, so Render restarts no longer wipe accounts or sessions.
 const DATA_DIR = fs.existsSync('/data') ? '/data/rawstream' : path.join(process.cwd(), 'data');
-const STORE_DOCUMENTS = ['users.json', 'sessions.json', 'history.json'];
+const STORE_DOCUMENTS = ['users.json', 'sessions.json', 'history.json', 'torrent-meta.json'];
 
 // Sessions persist for 30 days after login (regardless of activity)
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
