@@ -58,6 +58,30 @@ const activeTorrents = new Map(); // key: infoHash (lowercased), value: { torren
 // first torrent's bitfield still marks those pieces verified, so reads return
 // zero bytes and the browser reports PIPELINE_ERROR_DECODE.
 const pendingTorrentAdds = new Map(); // infoHash -> Promise<Torrent>
+// Remember the exact source (magnet with trackers/peer hints) used for each
+// torrent so a request that arrives after a process restart can re-add it
+// without relying on DHT alone. Persisted under DATA_DIR when available.
+const torrentSources = new Map(); // infoHash -> magnet/torrent source
+let torrentSourcesLoaded = false;
+function loadTorrentSources() {
+  if (torrentSourcesLoaded) return;
+  torrentSourcesLoaded = true;
+  try {
+    const p = path.join(DATA_DIR, 'torrent-sources.json');
+    if (!fs.existsSync(p)) return;
+    const data = JSON.parse(fs.readFileSync(p, 'utf8'));
+    for (const [hash, source] of Object.entries(data || {})) {
+      if (typeof source === 'string' && source) torrentSources.set(hash.toLowerCase(), source);
+    }
+  } catch (e) { /* best effort */ }
+}
+function persistTorrentSources() {
+  try {
+    // Keep the file small: only the most recent sources matter.
+    const entries = [...torrentSources.entries()].slice(-200);
+    fs.writeFileSync(path.join(DATA_DIR, 'torrent-sources.json'), JSON.stringify(Object.fromEntries(entries), null, 2));
+  } catch (e) { /* best effort */ }
+}
 
 async function getTorrentClient() {
   if (!torrentClient) {
@@ -432,6 +456,19 @@ async function addTorrent(torrentSource) {
   }
 
   if (infoHash) {
+    loadTorrentSources();
+    if (typeof torrentSource === 'string' && torrentSource.startsWith('magnet:')) {
+      const normalized = ensureMagnetTrackers(torrentSource);
+      if (torrentSources.get(infoHash) !== normalized) {
+        torrentSources.set(infoHash, normalized);
+        persistTorrentSources();
+      }
+      torrentSource = normalized;
+    } else if (typeof torrentSource === 'string' && torrentSource.length === 40 && torrentSources.has(infoHash)) {
+      // A bare infoHash after a process restart: reuse the original magnet so
+      // trackers and peer hints are available instead of relying on DHT only.
+      torrentSource = torrentSources.get(infoHash);
+    }
     if (infoHash.toLowerCase() === '08ada5a7a6183aae1e09d831df6748d566095a10') {
       console.log(`[TorrentManager] Intercepted Sintel torrent infoHash: ${infoHash}. Serving local mock...`);
       const localVideoPath = path.join(__dirname, 'test_faststart.mp4');
@@ -1474,7 +1511,10 @@ app.get('/api/probe', async (req, res) => {
       // wait on the same slow pieces, so nothing ever reaches the player. Only
       // containers the browser genuinely cannot demux need the transcode path.
       const nativeContainers = ['.mp4', '.m4v', '.mov', '.webm'];
-      const fallbackNeedsTranscode = torrentExt ? !nativeContainers.includes(torrentExt) : true;
+      // Unknown extension (metadata not resolved yet): let the browser try the
+      // native path first. Forcing a transcode here only adds an FFmpeg stage
+      // that has to wait on the same slow pieces and can never start.
+      const fallbackNeedsTranscode = torrentExt ? !nativeContainers.includes(torrentExt) : false;
       console.log(`[Probe] Torrent probe failed/timed out. Applying smart fallback for ext: ${torrentExt || '(unknown)'} -> needsTranscode=${fallbackNeedsTranscode}`);
       res.json({
         needsTranscode: fallbackNeedsTranscode,
@@ -1818,9 +1858,22 @@ app.all('/api/torrent/info', async (req, res) => {
       torrentSource = torrentUrl;
     }
 
+    const requestedHash = extractInfoHash(torrentSource);
+
+    // Remember the exact source even when the metadata fast path answers, so a
+    // later stream request (or one after a process restart) can re-add with
+    // the original trackers and peer hints instead of a bare infoHash.
+    if (requestedHash && typeof torrentSource === 'string') {
+      loadTorrentSources();
+      const normalized = torrentSource.startsWith('magnet:') ? ensureMagnetTrackers(torrentSource) : torrentSource;
+      if (torrentSources.get(requestedHash) !== normalized) {
+        torrentSources.set(requestedHash, normalized);
+        persistTorrentSources();
+      }
+    }
+
     // Fast path: if we have seen this torrent before, answer immediately with the
     // cached file list instead of waiting on P2P metadata resolution.
-    const requestedHash = extractInfoHash(torrentSource);
     const cached = getCachedTorrentMeta(requestedHash);
     if (cached) {
       console.log(`[TorrentInfo] Cache hit for ${requestedHash} — returning instantly`);
@@ -1869,9 +1922,17 @@ app.get('/api/torrent/status', (req, res) => {
     return;
   }
 
-  const entry = activeTorrents.get(infoHash.toLowerCase());
+  const hash = infoHash.toLowerCase();
+  const entry = activeTorrents.get(hash);
   if (!entry) {
-    res.status(404).json({ error: 'Torrent not active or cached' });
+    // Metadata may still be resolving for a stream request that is already in
+    // flight. Tell the client it is being added instead of 404 so it does not
+    // tear down the request that is doing the work.
+    if (pendingTorrentAdds.has(hash)) {
+      res.status(202).json({ status: 'adding', infoHash: hash });
+      return;
+    }
+    res.status(404).json({ status: 'not_active', error: 'Torrent not active or cached' });
     return;
   }
 
@@ -2099,12 +2160,14 @@ app.get('/api/torrent/stream', async (req, res) => {
           torrent.select(windowEnd + 1, nextEnd, 10);
           windowEnd = nextEnd;
         }
-        if (useBoundedWindow) {
-          const nextStart = Math.max(startPiece, curPiece - 1);
-          if (nextStart > windowStart) {
-            torrent.deselect(windowStart, nextStart - 1);
-            windowStart = nextStart;
-          }
+        // Slide the window for browsers too, not just FFmpeg. Without this,
+        // every seek leaves its pieces selected at high priority, so after a
+        // few seeks the torrent is downloading stale ranges instead of the
+        // one the player is waiting on.
+        const nextStart = Math.max(startPiece, curPiece - 1);
+        if (nextStart > windowStart) {
+          torrent.deselect(windowStart, nextStart - 1);
+          windowStart = nextStart;
         }
       } catch (err) { /* ignore selection races */ }
     });
@@ -2112,12 +2175,23 @@ app.get('/api/torrent/stream', async (req, res) => {
     stream.on('error', (err) => {
       if (err.message && err.message.includes('prematurely')) return;
       console.error('[TorrentStream Range Error]', err.message);
+      if (!res.writableEnded) res.destroy(err);
     });
+
+    // Flush headers before waiting on the first piece. A seek into an
+    // undownloaded region can take a while, and a proxy that sees no response
+    // during that wait returns a 502 even though the stream is healthy.
+    try { res.flushHeaders(); } catch (e) { /* headers already sent */ }
 
     stream.pipe(res);
 
     req.on('close', () => {
       stream.destroy();
+      // Drop the explicit high-priority window this request created; the
+      // FileIterator's own stream selection is removed by stream.destroy().
+      try {
+        if (windowEnd >= windowStart) torrent.deselect(windowStart, windowEnd);
+      } catch (e) { /* torrent may be destroyed */ }
     });
 
 

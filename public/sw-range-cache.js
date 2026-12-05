@@ -10,7 +10,7 @@
  *   so the UI can visualize which portions of the video are cached.
  */
 
-const CACHE_NAME = 'torrent-range-cache-v1';
+const CACHE_NAME = 'torrent-range-cache-v2';
 const MAX_CACHE_SIZE_BYTES = 512 * 1024 * 1024; // 512 MB max cache per torrent
 
 // In-memory tracking of cached byte ranges per torrent stream key
@@ -44,7 +44,11 @@ function parseTorrentStreamUrl(url) {
     const infoHash = parsed.searchParams.get('infoHash');
     const fileIndex = parsed.searchParams.get('fileIndex') || '0';
     if (!infoHash) return null;
-    return { infoHash: infoHash.toLowerCase(), fileIndex, key: `${infoHash.toLowerCase()}:${fileIndex}` };
+    // `_rs` marks a stream reload after an error. Never serve (or store)
+    // cached bytes for it: a previously cached short/corrupt range would
+    // replay the same decode error forever.
+    const bust = parsed.searchParams.has('_rs');
+    return { infoHash: infoHash.toLowerCase(), fileIndex, key: `${infoHash.toLowerCase()}:${fileIndex}`, bust };
   } catch (e) {
     return null;
   }
@@ -144,6 +148,9 @@ self.addEventListener('fetch', (event) => {
 
   // Only intercept torrent stream requests
   if (!streamInfo) return;
+
+  // Recovery reloads bypass the range cache entirely.
+  if (streamInfo.bust) return;
 
   // Only intercept GET requests with Range headers (video seeking)
   if (event.request.method !== 'GET') return;

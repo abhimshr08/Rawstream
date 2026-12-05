@@ -754,9 +754,16 @@ export default function Player({
   const initialRetryCountRef = useRef(0); // limit initial-load retries
   const resumePromptedKeyRef = useRef(null);
   const sourceLoadStartedAtRef = useRef(0);
-  const MAX_TORRENT_RECOVERY_ATTEMPTS = 2;
+  // Stream reconnects are cheap (one range request), so give a sleeping/waking
+  // free-tier backend several attempts before surfacing an error.
+  const MAX_STREAM_RECONNECT_ATTEMPTS = 6;
   const torrentWatchdogRef = useRef(null);
   const bufferingTimerRef = useRef(null);
+  const recoveryRetryTimerRef = useRef(null);
+  const recoveryListenersRef = useRef(null);
+  const isRecoveringRef = useRef(false);
+  const lastRecoveryAtRef = useRef(0);
+  const stablePlaybackTimerRef = useRef(null);
 
   const cancelPendingBuffering = () => {
     if (bufferingTimerRef.current) {
@@ -812,12 +819,120 @@ export default function Player({
     }
   }, [mediaDuration]);
 
-  const switchTorrentRecovery = (reason, toastMessage = 'Torrent stream buffering stalled.') => {
+  const clearTorrentRecoveryRetry = () => {
+    if (recoveryRetryTimerRef.current) {
+      clearTimeout(recoveryRetryTimerRef.current);
+      recoveryRetryTimerRef.current = null;
+    }
+    const listeners = recoveryListenersRef.current;
+    if (listeners) {
+      try { listeners.video.removeEventListener('loadedmetadata', listeners.onLoadedMetadata); } catch (e) {}
+      recoveryListenersRef.current = null;
+    }
+  };
+
+  const giveUpTorrentRecovery = () => {
+    clearTorrentRecoveryRetry();
+    isRecoveringRef.current = false;
+    setIsBuffering(false);
+    addToast('Torrent stream could not reconnect. Try again or pick another file.', 'error');
+    setVideoError({ type: 'generic', message: 'Torrent stream could not reconnect after multiple attempts.' });
+  };
+
+  // Reload the torrent stream at the exact playback position instead of just
+  // re-processing the torrent metadata. This is what actually re-issues the
+  // range request: after a backend restart/502 the server re-adds the torrent,
+  // and after a decode error the media element gets a fresh pipeline.
+  const recoverTorrentPlayback = (targetTime, reason = 'Torrent stream interrupted.') => {
+    const video = videoRef.current;
+    if (!video || !currentVideo) return;
+
+    // Coalesce bursts of error/retry events into a single attempt.
+    if (isRecoveringRef.current && Date.now() - lastRecoveryAtRef.current < 1500) return;
+    lastRecoveryAtRef.current = Date.now();
+
+    const attempt = recoveryAttemptsRef.current + 1;
+    if (attempt > MAX_STREAM_RECONNECT_ATTEMPTS) {
+      logDebug(`[Recovery] Giving up after ${MAX_STREAM_RECONNECT_ATTEMPTS} attempts.`);
+      giveUpTorrentRecovery();
+      return;
+    }
+
+    recoveryAttemptsRef.current = attempt;
+    // After video.load() currentTime is 0, so remember the wanted position.
+    const remembered = recoveryTimeRef.current > 0 ? recoveryTimeRef.current : 0;
+    const target = targetTime > 0 ? targetTime : (remembered > 0 ? remembered : Math.max(0, video.currentTime || 0));
+    recoveryTimeRef.current = target;
+    isRecoveringRef.current = true;
+
+    logDebug(`[Recovery] ${reason} Attempt ${attempt}/${MAX_STREAM_RECONNECT_ATTEMPTS} at ${formatTime(target)}...`);
+    setIsBuffering(true);
+    setLoaderMessage(`Reconnecting to torrent stream... (attempt ${attempt})`);
+    setVideoError(null);
+    clearTorrentRecoveryRetry();
+
+    if (isTranscodedPlayback(video)) {
+      // A transcode seek rebuilds the URL with a fresh start offset.
+      debounceSeekTranscoded(target);
+      recoveryRetryTimerRef.current = setTimeout(() => {
+        if (isRecoveringRef.current) recoverTorrentPlayback(recoveryTimeRef.current, 'Transcoded stream still not ready.');
+      }, 25000);
+      return;
+    }
+
+    const onLoadedMetadata = () => {
+      const v = videoRef.current;
+      if (!v) return;
+      try {
+        const duration = isFinite(v.duration) && v.duration > 0 ? v.duration : mediaDuration;
+        const seekTo = duration > 0 ? Math.min(target, Math.max(0, duration - 0.25)) : target;
+        if (seekTo > 0) v.currentTime = seekTo;
+      } catch (e) {}
+      v.play().catch((err) => logDebug(`[Recovery] Resume play blocked: ${err.message}`));
+    };
+    video.addEventListener('loadedmetadata', onLoadedMetadata, { once: true });
+    recoveryListenersRef.current = { video, onLoadedMetadata };
+
+    // Cache-bust so neither the HTTP cache nor the service-worker range cache
+    // can replay a previously failed or short range response.
+    const src = video.src || '';
+    // Blob sources (browser-P2P playback) must not be rewritten with a query.
+    if (src && !src.startsWith('blob:')) {
+      const busted = /([?&])_rs=\d+/.test(src)
+        ? src.replace(/([?&])_rs=\d+/, `$1_rs=${Date.now()}`)
+        : `${src}${src.includes('?') ? '&' : '?'}_rs=${Date.now()}`;
+      logDebug(`[Recovery] Reloading stream source (attempt ${attempt})...`);
+      video.src = busted;
+    }
+    video.load();
+
+    recoveryRetryTimerRef.current = setTimeout(() => {
+      const v = videoRef.current;
+      if (!v || !isRecoveringRef.current) return;
+      if (!v.paused && !v.error && v.readyState >= 3) {
+        logDebug('[Recovery] Stream recovered.');
+        isRecoveringRef.current = false;
+        return;
+      }
+      recoverTorrentPlayback(recoveryTimeRef.current, 'Stream did not recover in time.');
+    }, 20000);
+  };
+
+  const switchTorrentRecovery = (reason, toastMessage = 'Torrent stream buffering stalled.', forceRetry = false) => {
     logDebug(reason);
     addToast(toastMessage, 'warning');
     setLoaderMessage('Buffering stream (searching for peers)...');
     clearTorrentWatchdog();
     clearServerTorrentWatchdog();
+
+    const video = videoRef.current;
+    const serverLostTorrent = serverTorrentWatchdogStateRef.current?.lastHttpStatus === 404;
+    if (forceRetry || (video && video.error) || serverLostTorrent) {
+      const currentTime = video
+        ? (isTranscodedPlayback(video) ? transcodeStartTime + (video.currentTime || 0) : (video.currentTime || 0))
+        : 0;
+      recoverTorrentPlayback(currentTime, reason);
+    }
   };
 
   const isTorrent = currentVideo?.service === 'torrent' ||
@@ -852,9 +967,27 @@ export default function Player({
 
       try {
         const res = await fetch(`${apiBaseUrl}/api/torrent/status?infoHash=${encodeURIComponent(currentVideo.id)}`);
+        if (res.status === 404) {
+          state.lastHttpStatus = 404;
+          state.notFoundCount = (state.notFoundCount || 0) + 1;
+          // The backend lost the torrent (e.g. Render restarted). Two missed
+          // polls mean it is not just a metadata resolution in progress, so
+          // reload the stream: that request re-adds the torrent server-side.
+          if (state.notFoundCount >= 2) {
+            state.notFoundCount = 0;
+            switchTorrentRecovery(
+              '[Watchdog] Server no longer has this torrent (404). Reconnecting...',
+              'Reconnecting to torrent server...',
+              true
+            );
+          }
+          return;
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
         const status = await res.json();
+        state.lastHttpStatus = res.status;
+        state.notFoundCount = 0;
         const downloaded = Number(status.downloaded || 0);
         const progress = Number(status.progress || 0);
         const downloadSpeed = Number(status.downloadSpeed || 0);
@@ -875,12 +1008,21 @@ export default function Player({
         state.lastProgress = progress;
 
         const stalledForMs = Date.now() - state.lastHealthyAt;
-        if (stalledForMs >= 45000) {
-          switchTorrentRecovery(
-            `[Watchdog] Server torrent stalled for ${Math.round(stalledForMs / 1000)}s (peers=${numPeers}, speed=${downloadSpeed}, progress=${progress}).`,
+        if (stalledForMs >= 45000 && !state.stallToasted) {
+          state.stallToasted = true;
+          addToast(
             numPeers === 0
               ? 'Server cannot reach torrent peers right now.'
-              : 'Server torrent stream stalled.'
+              : 'Torrent stream is slow. Still buffering...',
+            'warning'
+          );
+        }
+        if (stalledForMs >= 90000) {
+          state.stallToasted = false;
+          switchTorrentRecovery(
+            `[Watchdog] Server torrent stalled for ${Math.round(stalledForMs / 1000)}s (peers=${numPeers}, speed=${downloadSpeed}, progress=${progress}).`,
+            'Torrent stream stalled. Reconnecting...',
+            true
           );
         }
       } catch (err) {
@@ -1145,11 +1287,6 @@ export default function Player({
     window.seekTranscodedStreamForTesting = debounceSeekTranscoded;
   }
 
-  const resetTorrentCache = async () => {
-    logDebug('[Recovery] Client-side torrent cache reset simulated.');
-    return true;
-  };
-
   // Resume playback check
   const checkForResumeProgress = (id) => {
     const resumeKey = `${id}:${currentVideo?.torrentFileIndex ?? ''}:${currentVideo?.streamUrl ?? ''}`;
@@ -1353,8 +1490,13 @@ export default function Player({
 
     // Torrent Auto-Recovery vs Initial Load Retry
     if (isTorrent) {
+      // While reconnecting we deliberately reloaded at 0 and will seek back to
+      // the remembered position on loadedmetadata: never treat that as a fresh
+      // initial load or the target position would be lost.
+      const isReconnecting = isRecoveringRef.current || recoveryAttemptsRef.current > 0;
+
       // If it fails at the very start (no peer data yet), retry loading the video (max 5 times)
-      if (isNaN(displayTime) || displayTime <= 2) {
+      if (!isReconnecting && (isNaN(displayTime) || displayTime <= 2)) {
         if (initialRetryCountRef.current < 5) {
           initialRetryCountRef.current += 1;
           const retryDelay = Math.min(3000 + initialRetryCountRef.current * 1000, 8000);
@@ -1401,20 +1543,20 @@ export default function Player({
         }
       }
 
-      // If it fails mid-playback, recover the torrent client cache on the server
-      if (recoveryAttemptsRef.current < MAX_TORRENT_RECOVERY_ATTEMPTS && onRecoverTorrent) {
-        recoveryAttemptsRef.current += 1;
-        recoveryTimeRef.current = !isNaN(displayTime) && displayTime > 0 ? displayTime : 0;
-
-        const recoveryDelay = Math.min(2000 + recoveryAttemptsRef.current * 1500, 6000);
-        logDebug(`[Recovery] Torrent playback failed mid-stream. Attempt ${recoveryAttemptsRef.current}/${MAX_TORRENT_RECOVERY_ATTEMPTS}, retrying in ${recoveryDelay/1000}s at ${formatTime(recoveryTimeRef.current)}...`);
+      // If it fails mid-playback, reload the stream at the same position. The
+      // old path re-processed torrent metadata but never re-issued the media
+      // request, so a 502/404 from the backend left the player stuck forever.
+      if (recoveryAttemptsRef.current < MAX_STREAM_RECONNECT_ATTEMPTS) {
+        const targetTime = !isNaN(displayTime) && displayTime > 1 ? displayTime : recoveryTimeRef.current;
+        const nextAttempt = recoveryAttemptsRef.current + 1;
+        const recoveryDelay = Math.min(1500 + nextAttempt * 1500, 8000);
+        logDebug(`[Recovery] Torrent playback failed mid-stream. Retrying in ${recoveryDelay/1000}s at ${formatTime(targetTime)}...`);
         setIsBuffering(true);
-        setLoaderMessage(`Reconnecting to torrent stream... (attempt ${recoveryAttemptsRef.current}/${MAX_TORRENT_RECOVERY_ATTEMPTS})`);
+        setLoaderMessage(`Reconnecting to torrent stream... (attempt ${nextAttempt}/${MAX_STREAM_RECONNECT_ATTEMPTS})`);
 
         if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
-        seekTimeoutRef.current = setTimeout(async () => {
-          await resetTorrentCache();
-          onRecoverTorrent(currentVideo.originalUrl);
+        seekTimeoutRef.current = setTimeout(() => {
+          recoverTorrentPlayback(targetTime, 'Torrent playback failed mid-stream.');
         }, recoveryDelay);
         return;
       } else {
@@ -1604,6 +1746,14 @@ export default function Player({
       logDebug(`[Player useEffect] Video changed. Resetting useEmbed to false.`);
       setUseEmbed(false);
       resumePromptedKeyRef.current = null;
+      recoveryAttemptsRef.current = 0;
+      recoveryTimeRef.current = 0;
+      isRecoveringRef.current = false;
+      clearTorrentRecoveryRetry();
+      if (stablePlaybackTimerRef.current) {
+        clearTimeout(stablePlaybackTimerRef.current);
+        stablePlaybackTimerRef.current = null;
+      }
     }
     if (!isSameVideo || streamUrlChanged) {
       sourceLoadStartedAtRef.current = Date.now();
@@ -1847,6 +1997,12 @@ export default function Player({
       if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
       if (seekPlayTimeoutRef.current) clearTimeout(seekPlayTimeoutRef.current);
       if (sourceLoadTimeoutRef.current) clearTimeout(sourceLoadTimeoutRef.current);
+      if (recoveryRetryTimerRef.current) clearTimeout(recoveryRetryTimerRef.current);
+      if (stablePlaybackTimerRef.current) clearTimeout(stablePlaybackTimerRef.current);
+      const recoveryListeners = recoveryListenersRef.current;
+      if (recoveryListeners) {
+        try { recoveryListeners.video.removeEventListener('loadedmetadata', recoveryListeners.onLoadedMetadata); } catch (e) {}
+      }
       isLoadingSourceRef.current = false;
       isSeekingRef.current = false;
       cancelPendingBuffering();
@@ -2223,8 +2379,31 @@ export default function Player({
             }
           }}
           onWaiting={() => { logDebug('[Video Event] waiting'); scheduleBuffering(videoRef.current); }}
-          onPlaying={() => { logDebug('[Video Event] playing (isBuffering => false)'); clearBuffering(); setLoaderMessage('Buffering stream...'); clearTorrentWatchdog(); }}
-          onSeeking={() => { logDebug('[Video Event] seeking'); scheduleBuffering(videoRef.current, 200); }}
+          onPlaying={() => {
+            logDebug('[Video Event] playing (isBuffering => false)');
+            clearBuffering();
+            setLoaderMessage('Buffering stream...');
+            clearTorrentWatchdog();
+            // Only clear the reconnect budget after playback has been stable
+            // for a while; an immediate error must not loop forever.
+            if (recoveryAttemptsRef.current > 0) {
+              if (stablePlaybackTimerRef.current) clearTimeout(stablePlaybackTimerRef.current);
+              stablePlaybackTimerRef.current = setTimeout(() => {
+                const v = videoRef.current;
+                if (v && !v.error && !v.paused && !v.seeking) {
+                  recoveryAttemptsRef.current = 0;
+                  isRecoveringRef.current = false;
+                }
+              }, 8000);
+            }
+          }}
+          onSeeking={() => {
+            logDebug('[Video Event] seeking');
+            // A fresh user seek starts a new reconnect budget; recovery seeks
+            // must keep counting or a broken stream would retry forever.
+            if (!isRecoveringRef.current) recoveryAttemptsRef.current = 0;
+            scheduleBuffering(videoRef.current, 200);
+          }}
           onSeeked={() => { logDebug('[Video Event] seeked (isBuffering => false)'); clearBuffering(); setLoaderMessage('Buffering stream...'); }}
           onCanPlay={() => { logDebug('[Video Event] canplay'); if (!videoRef.current?.seeking) clearBuffering(); }}
           onCanPlayThrough={() => { logDebug('[Video Event] canplaythrough'); clearBuffering(); }}
