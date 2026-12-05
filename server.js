@@ -2002,6 +2002,62 @@ app.get('/api/torrent/status', (req, res) => {
   });
 });
 
+// ─── /api/torrent/prefetch ─────────────────────────────────────────────────────
+// Warm the pieces around a position the user is dragging/seek-ing to, so the
+// real stream request finds data already on disk. Fire-and-forget, low
+// priority: it never downloads a torrent that is not already active.
+app.get('/api/torrent/prefetch', (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+
+  const hash = String(req.query.infoHash || '').toLowerCase();
+  const idx = parseInt(req.query.fileIndex || '0', 10) || 0;
+  const time = parseFloat(req.query.time);
+  let duration = parseFloat(req.query.duration);
+
+  if (!/^[a-f0-9]{40}$/.test(hash) || !Number.isFinite(time) || time < 0) {
+    res.status(400).json({ error: 'Invalid prefetch parameters' });
+    return;
+  }
+
+  const entry = activeTorrents.get(hash);
+  if (!entry || !entry.torrent || !entry.torrent.ready) {
+    res.status(202).json({ status: 'not_ready' });
+    return;
+  }
+
+  const torrent = entry.torrent;
+  const file = torrent.files[idx];
+  if (!file) {
+    res.status(404).json({ error: 'File not found' });
+    return;
+  }
+
+  if (!Number.isFinite(duration) || duration <= 0) {
+    duration = Number(getCachedTorrentMeta(hash)?.duration || 0);
+  }
+  if (!Number.isFinite(duration) || duration <= 0) {
+    res.status(202).json({ status: 'unknown_duration' });
+    return;
+  }
+
+  entry.lastAccessed = Date.now();
+  const ratio = Math.min(0.999, Math.max(0, time / duration));
+  const byteOffset = Math.floor(file.length * ratio);
+  const pieceLength = torrent.pieceLength || 1;
+  const center = Math.floor(((file.offset || 0) + byteOffset) / pieceLength);
+  const windowPieces = Math.ceil((8 * 1024 * 1024) / pieceLength);
+  const lastPiece = torrent.pieces.length - 1;
+  const start = Math.max(0, center - windowPieces);
+  const end = Math.min(lastPiece, center + windowPieces);
+
+  try {
+    torrent.select(start, end, 8);
+  } catch (e) { /* selection races are harmless */ }
+
+  console.log(`[TorrentPrefetch] ${hash} @ ${time.toFixed(1)}s -> pieces ${start}-${end}`);
+  res.json({ ok: true, start, end });
+});
+
 // ─── /api/torrent/reset ─────────────────────────────────────────────────────────
 app.get('/api/torrent/reset', (req, res) => {
   res.setHeader('Content-Type', 'application/json');

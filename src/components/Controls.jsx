@@ -41,6 +41,8 @@ export default function Controls({
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
   const volumeMemoryRef = useRef(1);
+  const prefetchTimerRef = useRef(null);
+  const prefetchLastTimeRef = useRef(-1);
 
   // Time Tracker state
   const [currentTime, setCurrentTime] = useState(0);
@@ -93,14 +95,38 @@ export default function Controls({
           URL.revokeObjectURL(url);
         } catch (e) {}
       });
+      if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
     };
   }, []);
+
+  // While the user drags the progress bar, ask the backend to prioritise the
+  // torrent pieces around the target. By the time the seek is released the
+  // data is often already on disk, which cuts the seek loading time.
+  const prefetchSeekTarget = (pct) => {
+    // apiBaseUrl is '' when the frontend is served by the backend itself.
+    if (!currentVideo || currentVideo.service !== 'torrent') return;
+    const video = videoRef.current;
+    const duration = mediaDuration || video?.duration || 0;
+    if (!isFinite(duration) || duration <= 0) return;
+    const time = (pct / 100) * duration;
+    // Ignore sub-5s movements: the window is several MB wide anyway.
+    if (Math.abs(time - prefetchLastTimeRef.current) < 5) return;
+    prefetchLastTimeRef.current = time;
+    if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
+    prefetchTimerRef.current = setTimeout(() => {
+      const infoHash = currentVideo.id;
+      const fileIndex = currentVideo.torrentFileIndex || 0;
+      const url = `${apiBaseUrl}/api/torrent/prefetch?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${fileIndex}&time=${time.toFixed(1)}&duration=${duration.toFixed(1)}`;
+      fetch(url).catch(() => {});
+    }, 120);
+  };
 
   // Timeline Progress Scrubber
   const handleProgressInput = (e) => {
     isDraggingProgressRef.current = true;
     const pct = parseFloat(e.target.value);
     setProgressPercent(pct);
+    prefetchSeekTarget(pct);
   };
 
   const handleProgressChange = (e) => {
