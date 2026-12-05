@@ -52,6 +52,12 @@ const PORT = process.env.PORT || 3000;
 // ─── Torrent Manager ───────────────────────────────────────────────────────────
 let torrentClient = null;
 const activeTorrents = new Map(); // key: infoHash (lowercased), value: { torrent, lastAccessed: timestamp }
+// Serializes concurrent adds for the same infoHash. `/api/torrent/info`,
+// `/api/probe` and `/api/torrent/stream` can all call addTorrent() at once; a
+// second client.add() would re-open (truncate) the same on-disk store while the
+// first torrent's bitfield still marks those pieces verified, so reads return
+// zero bytes and the browser reports PIPELINE_ERROR_DECODE.
+const pendingTorrentAdds = new Map(); // infoHash -> Promise<Torrent>
 
 async function getTorrentClient() {
   if (!torrentClient) {
@@ -95,10 +101,25 @@ async function getTorrentClient() {
         ? Object.getOwnPropertyDescriptor(TorrentClass.prototype, 'downloaded')
         : null;
       if (downloadedDesc && downloadedDesc.get && !downloadedDesc.get.__patched) {
-        const origDownloaded = downloadedDesc.get;
+        // Reimplement the getter instead of delegating: the stock version reads
+        // `piece.length` for every unverified index, and `pieces[index]` can be
+        // null while a torrent is being torn down. Counting a null piece as
+        // fully missing keeps tracker announces and /status working.
         const safeDownloaded = function () {
-          if (!this.pieces) return 0;
-          return origDownloaded.call(this);
+          if (!this.pieces || !this.bitfield) return 0;
+          let downloaded = 0;
+          const len = this.pieces.length;
+          for (let index = 0; index < len; ++index) {
+            if (this.bitfield.get(index)) {
+              downloaded += (index === len - 1) ? this.lastPieceLength : this.pieceLength;
+            } else {
+              const piece = this.pieces[index];
+              if (piece && typeof piece.length === 'number' && typeof piece.missing === 'number') {
+                downloaded += (piece.length - piece.missing);
+              }
+            }
+          }
+          return downloaded;
         };
         safeDownloaded.__patched = true;
         Object.defineProperty(TorrentClass.prototype, 'downloaded', {
@@ -557,8 +578,19 @@ Genießen Sie den Film!`;
         existing.once('ready', () => resolve(existing));
       });
     }
+
+    // Another request is already adding this exact torrent. Wait for it instead
+    // of racing a second client.add() against the same store.
+    const pending = pendingTorrentAdds.get(infoHash);
+    if (pending) {
+      console.log(`[TorrentManager] Reusing in-flight add for ${infoHash}`);
+      const t = await pending;
+      activeTorrents.set(infoHash, { torrent: t, lastAccessed: Date.now() });
+      return t;
+    }
   }
 
+  const addPromise = (async () => {
   // If we only have an infoHash string, convert it into a magnet URI so WebTorrent can resolve it via DHT/trackers.
   if (infoHash && (typeof torrentSource === 'string' && torrentSource.length === 40)) {
     torrentSource = ensureMagnetTrackers(`magnet:?xt=urn:btih:${torrentSource}`);
@@ -699,6 +731,15 @@ Genießen Sie den Film!`;
       }
     }, 300000); // 300 seconds (5 minutes) — generous time for cloud containers behind strict firewalls to bootstrap peers
   });
+  })();
+
+  if (infoHash) {
+    pendingTorrentAdds.set(infoHash, addPromise);
+    addPromise.finally(() => {
+      if (pendingTorrentAdds.get(infoHash) === addPromise) pendingTorrentAdds.delete(infoHash);
+    }).catch(() => {});
+  }
+  return addPromise;
 }
 
 
