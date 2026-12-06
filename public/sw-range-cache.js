@@ -25,13 +25,17 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((names) => {
-      return Promise.all(
-        names.filter((name) => name !== CACHE_NAME).map((name) => caches.delete(name))
-      );
-    }).then(() => self.clients.claim())
-  );
+  event.waitUntil((async () => {
+    try {
+      if (typeof caches !== 'undefined' && caches.keys) {
+        const names = await caches.keys();
+        await Promise.all(
+          names.filter((name) => name !== CACHE_NAME).map((name) => caches.delete(name).catch(() => {}))
+        );
+      }
+    } catch (e) { /* Cache API unavailable on some TV browsers */ }
+    try { if (self.clients && self.clients.claim) await self.clients.claim(); } catch (e) {}
+  })());
 });
 
 /**
@@ -158,7 +162,12 @@ self.addEventListener('fetch', (event) => {
   const rangeHeader = event.request.headers.get('Range');
   if (!rangeHeader) return; // Let full requests pass through
 
-  event.respondWith(handleRangeRequest(event.request, streamInfo, rangeHeader));
+  // Never let a cache failure break playback. On TV browsers (LG WebOS, etc.)
+  // Cache Storage may be missing or partial; fall back to a plain fetch.
+  event.respondWith(
+    handleRangeRequest(event.request, streamInfo, rangeHeader)
+      .catch(() => fetch(event.request))
+  );
 });
 
 async function handleRangeRequest(request, streamInfo, rangeHeader) {
@@ -168,7 +177,10 @@ async function handleRangeRequest(request, streamInfo, rangeHeader) {
   // We need to know the total file size to construct proper 206 responses.
   // Try to get it from an existing cached response first.
   let totalSize = null;
-  const cache = await caches.open(CACHE_NAME);
+  let cache = null;
+  try {
+    if (typeof caches !== 'undefined' && caches.open) cache = await caches.open(CACHE_NAME);
+  } catch (e) { cache = null; }
 
   // Parse requested range (we may not know totalSize yet)
   const requestedRange = parseRangeHeader(rangeHeader, null);
@@ -177,10 +189,11 @@ async function handleRangeRequest(request, streamInfo, rangeHeader) {
   }
 
   // Check if this range is already cached
-  if (requestedRange.end !== null && isRangeCached(cachedRanges, requestedRange.start, requestedRange.end)) {
+  if (cache && requestedRange.end !== null && isRangeCached(cachedRanges, requestedRange.start, requestedRange.end)) {
     // Serve from cache
     const cacheKey = cacheKeyForRange(request.url, requestedRange.start, requestedRange.end);
-    const cachedResponse = await cache.match(cacheKey);
+    let cachedResponse = null;
+    try { cachedResponse = await cache.match(cacheKey); } catch (e) { cachedResponse = null; }
 
     if (cachedResponse) {
       return cachedResponse;
@@ -205,7 +218,7 @@ async function handleRangeRequest(request, streamInfo, rangeHeader) {
           const currentCachedBytes = cachedBytesMap.get(streamKey) || 0;
           const chunkSize = end - start + 1;
 
-          if (currentCachedBytes + chunkSize <= MAX_CACHE_SIZE_BYTES) {
+          if (cache && currentCachedBytes + chunkSize <= MAX_CACHE_SIZE_BYTES) {
             // Clone the response to cache it (response body can only be read once)
             const responseClone = response.clone();
 
@@ -229,10 +242,11 @@ async function handleRangeRequest(request, streamInfo, rangeHeader) {
     return response;
   } catch (err) {
     // Network error - try to serve from cache as last resort
-    const cacheKey = cacheKeyForRange(request.url, requestedRange.start, requestedRange.end || requestedRange.start);
-    const cachedResponse = await cache.match(cacheKey);
-    if (cachedResponse) {
-      return cachedResponse;
+    if (cache) {
+      const cacheKey = cacheKeyForRange(request.url, requestedRange.start, requestedRange.end || requestedRange.start);
+      let cachedResponse = null;
+      try { cachedResponse = await cache.match(cacheKey); } catch (e) { cachedResponse = null; }
+      if (cachedResponse) return cachedResponse;
     }
     throw err;
   }
