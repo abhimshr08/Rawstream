@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Play, AlertTriangle, FileVideo, Check } from 'lucide-react';
 import Controls from './Controls';
+import { getHlsMode, setHlsMode, buildHlsPlaylistUrl } from '../hlsSource';
 
 const convertSrtToVtt = (srtText) => {
   let vtt = 'WEBVTT\n\n' + srtText;
@@ -175,6 +176,15 @@ export default function Player({
   const [isTheater, setIsTheater] = useState(false);
   const [useEmbed, setUseEmbed] = useState(false);
   const [webtorrentLoaded, setWebtorrentLoaded] = useState(false);
+
+  // HLS mode (opt-in / automatic on TV browsers). hlsActive is true while the
+  // <video> is actually driven by an HLS playlist; the ref mirrors it so event
+  // handlers and seek helpers see the current value without re-binding.
+  const [hlsEnabled, setHlsEnabled] = useState(() => getHlsMode() === 'on');
+  const [hlsActive, setHlsActive] = useState(false);
+  const hlsRef = useRef(null);
+  const hlsActiveRef = useRef(false);
+  const hlsFallbackRef = useRef(false);
   const isTvBrowser = typeof navigator !== 'undefined' && (
     /SmartTV|Tizen|WebOS|LG\sBrowser|LG\sTV|JioSphere|Jio\sSphere|JioPages|Jio\sPages|SamsungTV|SonyTV|AppleTV|Panasonic|Philips|Viera|Roku|Opera\sTV|NetCast|DuneHD|Vizio/i.test(navigator.userAgent)
   );
@@ -847,6 +857,21 @@ export default function Player({
     const video = videoRef.current;
     if (!video || !currentVideo) return;
 
+    // HLS already exposes a normal VOD timeline. Resume in place; rewriting the
+    // src would detach MediaSource (hls.js uses a blob: URL) and break playback.
+    if (hlsActiveRef.current) {
+      try {
+        if (hlsRef.current) hlsRef.current.startLoad();
+        if (targetTime > 0) video.currentTime = targetTime;
+        video.play().catch((err) => logDebug(`[HLS Recovery] play blocked: ${err.message}`));
+      } catch (e) { /* ignore */ }
+      recoveryTimeRef.current = 0;
+      isRecoveringRef.current = false;
+      setIsBuffering(false);
+      setLoaderMessage('Buffering stream...');
+      return;
+    }
+
     // Coalesce bursts of error/retry events into a single attempt.
     if (isRecoveringRef.current && Date.now() - lastRecoveryAtRef.current < 1500) return;
     lastRecoveryAtRef.current = Date.now();
@@ -1093,13 +1118,18 @@ export default function Player({
   // transcode?". The probe can report a native codec while the Player still
   // transcodes because of the container (e.g. .mkv), so props alone are not
   // enough — also inspect the actual element source.
-  const isTranscodedPlayback = (video = videoRef.current) => (
-    !!needsTranscode ||
-    !!(selectedQuality && selectedQuality !== 'original') ||
-    transcodeStartTime > 0 ||
-    !!(video && video.src && video.src.includes('transcode=true')) ||
-    !!(currentVideo?.streamUrl && currentVideo.streamUrl.includes('transcode=true'))
-  );
+  const isTranscodedPlayback = (video = videoRef.current) => {
+    // HLS is a full VOD timeline: native currentTime/duration work normally.
+    // Treating it as a transcode would offset the clock and force reload-seeks.
+    if (hlsActiveRef.current) return false;
+    return (
+      !!needsTranscode ||
+      !!(selectedQuality && selectedQuality !== 'original') ||
+      transcodeStartTime > 0 ||
+      !!(video && video.src && video.src.includes('transcode=true')) ||
+      !!(currentVideo?.streamUrl && currentVideo.streamUrl.includes('transcode=true'))
+    );
+  };
 
   // Video Actions
   const togglePlay = () => {
@@ -1485,6 +1515,24 @@ export default function Player({
       return;
     }
 
+    // If HLS itself fails, drop straight back to the proven progressive
+    // pipeline instead of retrying the same playlist.
+    if (hlsActiveRef.current) {
+      logDebug('[HLS] Media element error; switching to progressive playback.');
+      hlsFallbackRef.current = true;
+      if (hlsRef.current) {
+        try { hlsRef.current.destroy(); } catch (e) { /* ignore */ }
+        hlsRef.current = null;
+      }
+      hlsActiveRef.current = false;
+      setHlsActive(false);
+      setHlsMode('off');
+      setHlsEnabled(false);
+      setIsBuffering(true);
+      setLoaderMessage('Switching to progressive playback...');
+      return;
+    }
+
     setIsBuffering(false);
 
     let displayTime = video.currentTime;
@@ -1722,6 +1770,165 @@ export default function Player({
     return styles;
   };
 
+  // ── HLS playback path ──────────────────────────────────────────────────────
+  // When enabled for a torrent, this effect owns the <video> source: it builds
+  // a VOD playlist, uses native HLS where available (LG webOS, Safari, Android
+  // TV) and hls.js (MSE) elsewhere. The progressive effect below deliberately
+  // skips source setup while this is active.
+  useEffect(() => {
+    const video = videoRef.current;
+    const isTorrentVideo = currentVideo?.service === 'torrent' ||
+      currentVideo?.streamUrl?.includes('/api/torrent/stream') ||
+      currentVideo?.streamUrl?.includes('infoHash=');
+    const eligible = hlsEnabled && !useEmbed && !!currentVideo && isTorrentVideo && torrentPlayerMode === 'server';
+
+    if (!eligible) {
+      if (hlsRef.current) {
+        try { hlsRef.current.destroy(); } catch (e) { /* ignore */ }
+        hlsRef.current = null;
+      }
+      if (hlsActiveRef.current) {
+        hlsActiveRef.current = false;
+        setHlsActive(false);
+      }
+      return;
+    }
+    if (!video) return;
+
+    // A VOD playlist needs the total duration. The app probes in the background
+    // and updates mediaDuration; wait for it instead of building a broken
+    // timeline, then fall back to progressive if no duration ever arrives.
+    if (!(mediaDuration > 0)) {
+      setShowPlaceholder(false);
+      setIsBuffering(true);
+      setLoaderMessage('Preparing HLS stream…');
+      const fallbackTimer = setTimeout(() => {
+        if (!hlsFallbackRef.current) {
+          logDebug('[HLS] No duration after 25s; using progressive playback.');
+          hlsFallbackRef.current = true;
+          setHlsMode('off');
+          setHlsEnabled(false);
+        }
+      }, 25000);
+      return () => clearTimeout(fallbackTimer);
+    }
+
+    const infoHash = currentVideo.id;
+    const fileIndex = currentVideo.torrentFileIndex || 0;
+    const playlistUrl = buildHlsPlaylistUrl({
+      apiBaseUrl,
+      infoHash,
+      fileIndex,
+      duration: mediaDuration,
+      vcodec,
+      acodec
+    });
+
+    logDebug(`[HLS] Attaching playlist: ${playlistUrl}`);
+    setShowPlaceholder(false);
+    setVideoError(null);
+    setTranscodeStartTime(0);
+    setIsBuffering(true);
+    setLoaderMessage('Buffering HLS stream...');
+    hlsActiveRef.current = true;
+    setHlsActive(true);
+
+    const startPlayback = () => {
+      const v = videoRef.current;
+      if (!v) return;
+      v.play().catch((err) => {
+        if (!err.message.includes('interrupted')) logDebug(`[HLS] play blocked: ${err.message}`);
+      });
+    };
+
+    const onCanPlay = () => startPlayback();
+    video.addEventListener('canplay', onCanPlay);
+    const playTimer = setTimeout(startPlayback, 1500);
+
+    let disposed = false;
+    let hlsInstance = null;
+    const fallbackToProgressive = (why) => {
+      if (disposed) return;
+      logDebug(`[HLS] Falling back to progressive playback (${why}).`);
+      hlsFallbackRef.current = true;
+      if (hlsInstance) {
+        try { hlsInstance.destroy(); } catch (e) { /* ignore */ }
+        hlsInstance = null;
+      }
+      hlsRef.current = null;
+      hlsActiveRef.current = false;
+      setHlsActive(false);
+      setHlsMode('off');
+      setHlsEnabled(false);
+    };
+
+    const nativeHls = video.canPlayType('application/vnd.apple.mpegurl');
+    if (nativeHls) {
+      logDebug('[HLS] Using native HLS support.');
+      video.src = playlistUrl;
+      video.load();
+    } else {
+      // Load hls.js only when it is actually needed; it is ~290 KB gzipped and
+      // must not slow down the normal progressive path.
+      (async () => {
+        let HlsClass;
+        try {
+          const mod = await import('hls.js');
+          HlsClass = mod.default || mod.Hls;
+        } catch (e) {
+          fallbackToProgressive('hls.js failed to load');
+          return;
+        }
+        if (disposed) return;
+        if (!HlsClass || !HlsClass.isSupported()) {
+          fallbackToProgressive('MSE unsupported');
+          return;
+        }
+        logDebug('[HLS] Using hls.js (MSE).');
+        const hls = new HlsClass({
+          enableWorker: true,
+          lowLatencyMode: false,
+          maxBufferLength: 30,
+          backBufferLength: 30,
+          manifestLoadingTimeOut: 60000,
+          manifestLoadingMaxRetry: 4,
+          fragLoadingTimeOut: 60000
+        });
+        hlsInstance = hls;
+        hlsRef.current = hls;
+        let networkRetried = false;
+        hls.on(HlsClass.Events.ERROR, (_event, data) => {
+          if (!data.fatal) return;
+          logDebug(`[HLS] Fatal error ${data.type}: ${data.details}`);
+          if (data.type === HlsClass.ErrorTypes.NETWORK_ERROR && !networkRetried) {
+            networkRetried = true;
+            hls.startLoad();
+            return;
+          }
+          fallbackToProgressive(`fatal ${data.type}`);
+        });
+        hls.on(HlsClass.Events.MANIFEST_PARSED, () => startPlayback());
+        hls.loadSource(playlistUrl);
+        hls.attachMedia(video);
+      })();
+    }
+
+    return () => {
+      disposed = true;
+      clearTimeout(playTimer);
+      video.removeEventListener('canplay', onCanPlay);
+      if (hlsInstance) {
+        try { hlsInstance.destroy(); } catch (e) { /* ignore */ }
+        hlsInstance = null;
+      }
+      if (hlsRef.current) {
+        try { hlsRef.current.destroy(); } catch (e) { /* ignore */ }
+        hlsRef.current = null;
+      }
+      hlsActiveRef.current = false;
+    };
+  }, [currentVideo, torrentPlayerMode, hlsEnabled, useEmbed, mediaDuration, vcodec, acodec, apiBaseUrl]);
+
   // Watch currentVideo and other playback parameters changes to load/reload source
   useEffect(() => {
     logDebug(`[Player useEffect] Triggered: currentVideo=${currentVideo?.id}, useEmbed=${useEmbed}, needsTranscode=${needsTranscode}`);
@@ -1796,6 +2003,13 @@ export default function Player({
         setVideoError({ type: 'generic', message: currentVideo.error });
       }
       setIsBuffering(false);
+      return;
+    }
+
+    // HLS owns the source for torrents while enabled; its own effect sets
+    // video.src / attaches hls.js. Do not build a progressive URL here.
+    if (hlsEnabled && isTorrent && torrentPlayerMode === 'server' && !useEmbed) {
+      logDebug('[Player useEffect] Source setup delegated to the HLS effect.');
       return;
     }
 
@@ -1988,7 +2202,7 @@ export default function Player({
       clearServerTorrentWatchdog();
       clearBuffering();
     };
-  }, [currentVideo, torrentPlayerMode, needsTranscode, selectedQuality, vcodec, acodec, useEmbed]);
+  }, [currentVideo, torrentPlayerMode, needsTranscode, selectedQuality, vcodec, acodec, useEmbed, hlsEnabled]);
 
   // Clean up timers on unmount
   useEffect(() => {
@@ -2452,6 +2666,7 @@ export default function Player({
           skip={skip}
           mediaDuration={mediaDuration}
           needsTranscode={needsTranscode}
+          isHls={hlsActive}
           currentVideo={currentVideo}
           torrentSubtitleOptions={torrentSubtitleOptions}
           torrentSubtitlesLoaded={torrentSubtitlesLoaded}
@@ -2512,6 +2727,21 @@ export default function Player({
             <div className="metadata-badge secondary">
               <span>Preset: {selectedQuality}</span>
             </div>
+          )}
+          {currentVideo?.service === 'torrent' && !useEmbed && (
+            <button
+              className={`metadata-badge ${hlsActive ? 'secondary' : ''}`}
+              style={{ cursor: 'pointer', border: 'none' }}
+              onClick={() => {
+                const next = !hlsEnabled;
+                hlsFallbackRef.current = false;
+                setHlsMode(next ? 'on' : 'off');
+                setHlsEnabled(next);
+              }}
+              title="Toggle HLS playback"
+            >
+              <span>HLS {hlsActive ? 'On' : 'Off'}</span>
+            </button>
           )}
         </div>
       )}

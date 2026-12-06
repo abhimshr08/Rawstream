@@ -1764,6 +1764,396 @@ app.get('/api/probe', async (req, res) => {
   }
 });
 
+// ─── /api/hls ─────────────────────────────────────────────────────────────────
+// HLS output for devices/browsers where progressive MP4 playback is unreliable
+// (LG webOS, Android TV, older Chromium). The playlist is a plain VOD list built
+// from the probed duration; segments are remuxed on demand with `-c:v copy`
+// (cheap enough for the free 0.1-CPU host) and cached on disk.
+const HLS_SEGMENT_SECONDS = 4;
+const HLS_CACHE_DIR = path.join(__dirname, 'scratch', 'hls_cache');
+const HLS_CACHE_MAX_BYTES = (parseInt(process.env.HLS_CACHE_MAX_MB || '', 10) || 1500) * 1024 * 1024;
+const hlsInflight = new Map();
+const hlsWaiters = [];
+let hlsActiveGenerations = 0;
+
+function hlsSourceUrl(infoHash, fileIndex) {
+  return `http://127.0.0.1:${PORT}/api/torrent/stream?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${encodeURIComponent(fileIndex)}`;
+}
+
+function hlsVariantKey(vcodec, acodec) {
+  return `${(vcodec || 'auto').toLowerCase()}_${(acodec || 'auto').toLowerCase()}`;
+}
+
+function hlsSegmentPath(infoHash, fileIndex, variant, index) {
+  return path.join(HLS_CACHE_DIR, infoHash, String(fileIndex), variant, `${index}.ts`);
+}
+
+function hlsAudioArgs(acodec) {
+  const codec = (acodec || '').toLowerCase();
+  if (codec === 'aac' || codec === 'mp3') return ['-c:a', 'copy'];
+  return ['-c:a', 'aac', '-b:a', '160k', '-ac', '2'];
+}
+
+async function withHlsSlot(fn) {
+  if (hlsActiveGenerations >= 2) {
+    await new Promise((resolve) => hlsWaiters.push(resolve));
+  }
+  hlsActiveGenerations += 1;
+  try {
+    return await fn();
+  } finally {
+    hlsActiveGenerations -= 1;
+    const next = hlsWaiters.shift();
+    if (next) next();
+  }
+}
+
+let hlsPruneRunning = false;
+function pruneHlsCache() {
+  if (hlsPruneRunning) return;
+  hlsPruneRunning = true;
+  setTimeout(() => {
+    try {
+      if (!fs.existsSync(HLS_CACHE_DIR)) return;
+      const files = [];
+      const walk = (dir) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else if (entry.isFile() && entry.name.endsWith('.ts')) {
+            const st = fs.statSync(full);
+            files.push({ full, size: st.size, mtime: st.mtimeMs });
+          }
+        }
+      };
+      walk(HLS_CACHE_DIR);
+      let total = files.reduce((sum, f) => sum + f.size, 0);
+      if (total <= HLS_CACHE_MAX_BYTES) return;
+      files.sort((a, b) => a.mtime - b.mtime);
+      for (const file of files) {
+        if (total <= HLS_CACHE_MAX_BYTES) break;
+        try { fs.unlinkSync(file.full); total -= file.size; } catch (e) { /* ignore */ }
+      }
+      console.log(`[HLS] Pruned segment cache to ${(total / 1024 / 1024).toFixed(1)}MB`);
+    } catch (err) {
+      console.warn('[HLS] Cache prune failed:', err.message);
+    } finally {
+      hlsPruneRunning = false;
+    }
+  }, 2000);
+}
+
+function generateHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec, cachePath }) {
+  return new Promise((resolve, reject) => {
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    const tmpPath = `${cachePath}.part-${process.pid}-${Date.now()}`;
+    const out = fs.createWriteStream(tmpPath);
+    const source = hlsSourceUrl(infoHash, fileIndex);
+    const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
+
+    // MPEG-TS only carries H.264/HEVC (plus AAC/AC3/MP3). VP9/AV1 sources are
+    // remuxed to fMP4 by the progressive path instead.
+    const args = [
+      '-hide_banner', '-loglevel', 'error',
+      '-fflags', '+genpts+fastseek',
+      '-probesize', '1M', '-analyzeduration', '1M',
+      '-ss', start.toFixed(3),
+      '-headers', `X-RawStream-FFmpeg: 1\r\nUser-Agent: ${ua}\r\n`,
+      '-protocol_whitelist', FFMPEG_PROTOCOLS,
+      '-i', source,
+      // Cut just before the next keyframe. Copying the exact keyframe at the
+      // boundary would duplicate it in both segments and make their PTS overlap.
+      '-t', Math.max(0.2, length - 0.2).toFixed(3),
+      '-map', '0:v:0', '-map', '0:a:0?',
+      '-c:v', 'copy',
+      ...hlsAudioArgs(acodec),
+      // Keep PTS continuous across independently generated segments, otherwise
+      // every segment restarts at 0 and players see a timestamp jump.
+      '-output_ts_offset', start.toFixed(3),
+      '-muxdelay', '0', '-muxpreload', '0',
+      '-max_muxing_queue_size', '1024',
+      '-f', 'mpegts', 'pipe:1'
+    ];
+
+    console.log(`[HLS] Generating segment ${index} (${start.toFixed(1)}s +${length.toFixed(1)}s) v=${vcodec || '?'} a=${acodec || '?'}`);
+    const ff = spawn(FFMPEG, args);
+    let stderr = '';
+    ff.stdout.pipe(out);
+
+    ff.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+      if (stderr.length > 8000) stderr = stderr.slice(-8000);
+    });
+
+    ff.on('error', (err) => {
+      try { out.destroy(); } catch (e) {}
+      try { fs.unlinkSync(tmpPath); } catch (e) {}
+      reject(err);
+    });
+
+    ff.on('close', (code) => {
+      out.end(() => {
+        let size = 0;
+        try { size = fs.statSync(tmpPath).size; } catch (e) { size = 0; }
+        if (code === 0 && size > 0) {
+          try { fs.renameSync(tmpPath, cachePath); } catch (e) {
+            try { fs.copyFileSync(tmpPath, cachePath); fs.unlinkSync(tmpPath); } catch (e2) {}
+          }
+          pruneHlsCache();
+          resolve(cachePath);
+        } else {
+          try { fs.unlinkSync(tmpPath); } catch (e) {}
+          console.error(`[HLS] Segment ${index} failed (code ${code}): ${stderr.slice(-600)}`);
+          reject(new Error(`ffmpeg exited ${code}`));
+        }
+      });
+    });
+  });
+}
+
+function serveHlsFile(req, res, filePath) {
+  let stat;
+  try { stat = fs.statSync(filePath); } catch (e) { res.status(404).end(); return; }
+  res.setHeader('Content-Type', 'video/mp2t');
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  const range = req.headers.range;
+  if (range) {
+    const parts = range.replace(/bytes=/, '').split('-');
+    let start = parseInt(parts[0], 10);
+    if (!Number.isFinite(start) || start < 0) start = 0;
+    let end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
+    if (!Number.isFinite(end) || end >= stat.size) end = stat.size - 1;
+    if (start >= stat.size || end < start) {
+      res.status(416).setHeader('Content-Range', `bytes */${stat.size}`).end();
+      return;
+    }
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+    res.setHeader('Content-Length', end - start + 1);
+    fs.createReadStream(filePath, { start, end }).pipe(res);
+    return;
+  }
+  res.status(200);
+  res.setHeader('Content-Length', stat.size);
+  fs.createReadStream(filePath).pipe(res);
+}
+
+function probeHlsSegmentDuration(filePath) {
+  return new Promise((resolve) => {
+    execFile(FFPROBE, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', filePath], { timeout: 15000 }, (err, stdout) => {
+      if (err) { resolve(0); return; }
+      const value = parseFloat(String(stdout).trim());
+      resolve(Number.isFinite(value) && value > 0 ? value : 0);
+    });
+  });
+}
+
+// `-c:v copy` can only cut on keyframes. The real GOP length is therefore the
+// only segment duration that keeps every segment independently decodable and
+// keeps the playlist timeline accurate. Measure it from the first generated
+// segment (which contains the first two keyframes) instead of scanning the
+// whole torrent.
+function probeHlsGop(filePath) {
+  return new Promise((resolve) => {
+    const args = [
+      '-v', 'error', '-select_streams', 'v:0',
+      '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', filePath
+    ];
+    execFile(FFPROBE, args, { timeout: 20000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+      if (err) { resolve(0); return; }
+      const keyframes = String(stdout)
+        .split('\n')
+        .map((line) => line.split(','))
+        .filter((parts) => parts[1] && parts[1].includes('K'))
+        .map((parts) => parseFloat(parts[0]))
+        .filter((value) => Number.isFinite(value))
+        .sort((a, b) => a - b);
+      if (keyframes.length < 2) { resolve(0); return; }
+      const delta = keyframes[1] - keyframes[0];
+      resolve(Number.isFinite(delta) && delta > 0.2 ? delta : 0);
+    });
+  });
+}
+
+// Generate (or reuse) one segment. Dedupes concurrent requests for the same
+// byte range and caps how many FFmpeg remuxes run at once on the small host.
+async function ensureHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec }) {
+  const variant = hlsVariantKey(vcodec, acodec);
+  const cachePath = hlsSegmentPath(infoHash, fileIndex, variant, index);
+  if (fs.existsSync(cachePath)) return cachePath;
+
+  let job = hlsInflight.get(cachePath);
+  if (!job) {
+    job = withHlsSlot(() => generateHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec, cachePath }));
+    hlsInflight.set(cachePath, job);
+    job.finally(() => hlsInflight.delete(cachePath)).catch(() => {});
+  }
+  return job;
+}
+
+app.get('/api/hls/playlist.m3u8', async (req, res) => {
+  res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+  res.setHeader('Cache-Control', 'no-cache');
+
+  const infoHash = String(req.query.infoHash || '').toLowerCase();
+  const fileIndex = parseInt(req.query.fileIndex || '0', 10) || 0;
+  const vcodec = String(req.query.vcodec || '').toLowerCase();
+  const acodec = String(req.query.acodec || '').toLowerCase();
+
+  if (!/^[a-f0-9]{40}$/.test(infoHash)) {
+    res.status(400).send('#EXTM3U\n#EXT-X-ERROR: invalid infoHash\n');
+    return;
+  }
+  if (['vp8', 'vp9', 'av1'].includes(vcodec)) {
+    res.status(415).send('#EXTM3U\n#EXT-X-ERROR: codec cannot be remuxed to MPEG-TS\n');
+    return;
+  }
+
+  let duration = parseFloat(req.query.duration);
+  if (!(Number.isFinite(duration) && duration > 0)) {
+    duration = Number(getCachedTorrentMeta(infoHash)?.duration || 0);
+  }
+  if (!(Number.isFinite(duration) && duration > 0)) {
+    // The player usually probes first and passes duration. If it has not, run
+    // the same ffprobe once (deduped/cached by /api/probe) so HLS can still
+    // start instead of failing with an unknown timeline.
+    try {
+      const probeUrl = `http://127.0.0.1:${PORT}/api/probe?url=${encodeURIComponent(`/api/torrent/stream?infoHash=${infoHash}&fileIndex=${fileIndex}`)}`;
+      const probeRes = await fetch(probeUrl, { signal: AbortSignal.timeout(60000) });
+      if (probeRes.ok) {
+        const meta = await probeRes.json();
+        duration = Number(meta.duration) || 0;
+      }
+    } catch (err) {
+      console.warn('[HLS] Duration probe failed:', err.message);
+    }
+  }
+  if (!(Number.isFinite(duration) && duration > 0)) {
+    res.status(409).send('#EXTM3U\n#EXT-X-ERROR: unknown duration\n');
+    return;
+  }
+
+  const variant = hlsVariantKey(vcodec, acodec);
+  const seg0Path = hlsSegmentPath(infoHash, fileIndex, variant, 0);
+  let segmentSeconds = parseFloat(req.query.seg);
+  if (!(Number.isFinite(segmentSeconds) && segmentSeconds > 0)) {
+    if (fs.existsSync(seg0Path)) {
+      segmentSeconds = await probeHlsSegmentDuration(seg0Path);
+    }
+    if (!(Number.isFinite(segmentSeconds) && segmentSeconds > 0)) {
+      // Prepare the first segment now. Asking for only 5s forces FFmpeg to
+      // finish the current GOP (it cannot cut mid-GOP with `-c:v copy`), so the
+      // resulting segment spans exactly one keyframe interval. Measuring that
+      // interval gives a segment size every later `-ss` lands on a keyframe.
+      try {
+        // 12s is longer than the GOP of nearly every WEBRip, so the first
+        // segment contains at least two keyframes and reveals the real GOP.
+        // Long-GOP sources (some animation/AV1-style encodes) need a longer
+        // probe, so retry with 30s and 60s before giving up.
+        let gop = 0;
+        for (const probeLength of [12, 30, 60]) {
+          await ensureHlsSegment({ infoHash, fileIndex, index: 0, start: 0, length: probeLength, vcodec, acodec });
+          gop = await probeHlsGop(seg0Path);
+          if (Number.isFinite(gop) && gop > 0) break;
+          try { fs.unlinkSync(seg0Path); } catch (e) { /* ignore */ }
+        }
+        if (Number.isFinite(gop) && gop > 0) {
+          segmentSeconds = gop;
+          // Re-cut the cached first segment to exactly one GOP so its EXTINF
+          // and the following segments line up on keyframes.
+          const seg0Duration = await probeHlsSegmentDuration(seg0Path);
+          if (Math.abs(seg0Duration - gop) > 0.5) {
+            try { fs.unlinkSync(seg0Path); } catch (e) { /* ignore */ }
+            await ensureHlsSegment({ infoHash, fileIndex, index: 0, start: 0, length: gop, vcodec, acodec });
+          }
+        } else {
+          segmentSeconds = await probeHlsSegmentDuration(seg0Path);
+        }
+      } catch (err) {
+        console.warn('[HLS] First segment failed:', err.message);
+        res.status(415).send('#EXTM3U\n#EXT-X-ERROR: cannot remux\n');
+        return;
+      }
+    }
+  }
+  if (!(Number.isFinite(segmentSeconds) && segmentSeconds > 0)) segmentSeconds = 6;
+  segmentSeconds = Math.min(20, Math.max(2, segmentSeconds));
+
+  const segmentCount = Math.max(1, Math.ceil(duration / segmentSeconds));
+  const targetDuration = Math.ceil(segmentSeconds);
+  const lines = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    `#EXT-X-TARGETDURATION:${targetDuration}`,
+    '#EXT-X-MEDIA-SEQUENCE:0',
+    '#EXT-X-PLAYLIST-TYPE:VOD',
+    '#EXT-X-INDEPENDENT-SEGMENTS'
+  ];
+  for (let i = 0; i < segmentCount; i += 1) {
+    const start = i * segmentSeconds;
+    const length = Math.min(segmentSeconds, duration - start);
+    if (length <= 0) break;
+    const query = new URLSearchParams({
+      infoHash,
+      fileIndex: String(fileIndex),
+      i: String(i),
+      seg: segmentSeconds.toFixed(3),
+      duration: duration.toFixed(3),
+      vcodec,
+      acodec
+    });
+    lines.push(`#EXTINF:${length.toFixed(3)},`);
+    lines.push(`segment.ts?${query.toString()}`);
+  }
+  lines.push('#EXT-X-ENDLIST');
+  res.send(lines.join('\n') + '\n');
+  console.log(`[HLS] Playlist ${infoHash}/${fileIndex}: ${segmentCount} segments @ ${segmentSeconds.toFixed(2)}s, ${duration.toFixed(1)}s, variant=${variant}`);
+});
+
+app.get('/api/hls/segment.ts', async (req, res) => {
+  const infoHash = String(req.query.infoHash || '').toLowerCase();
+  const fileIndex = parseInt(req.query.fileIndex || '0', 10) || 0;
+  const index = parseInt(req.query.i || '-1', 10);
+  const vcodec = String(req.query.vcodec || '').toLowerCase();
+  const acodec = String(req.query.acodec || '').toLowerCase();
+
+  if (!/^[a-f0-9]{40}$/.test(infoHash) || !Number.isFinite(index) || index < 0) {
+    res.status(400).end();
+    return;
+  }
+  if (['vp8', 'vp9', 'av1'].includes(vcodec)) {
+    // Not representable in MPEG-TS; let the player use progressive/fMP4.
+    res.status(415).end();
+    return;
+  }
+
+  let duration = parseFloat(req.query.duration);
+  if (!(Number.isFinite(duration) && duration > 0)) {
+    duration = Number(getCachedTorrentMeta(infoHash)?.duration || 0);
+  }
+  if (!(Number.isFinite(duration) && duration > 0)) {
+    res.status(409).end();
+    return;
+  }
+
+  let segmentSeconds = parseFloat(req.query.seg);
+  if (!(Number.isFinite(segmentSeconds) && segmentSeconds > 0)) segmentSeconds = 6;
+  segmentSeconds = Math.min(20, Math.max(2, segmentSeconds));
+
+  const start = index * segmentSeconds;
+  if (start >= duration) { res.status(416).end(); return; }
+  const length = Math.min(segmentSeconds, duration - start);
+
+  try {
+    const cachePath = await ensureHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec });
+    serveHlsFile(req, res, cachePath);
+  } catch (err) {
+    console.error(`[HLS] Segment ${infoHash}/${fileIndex}/${index} error:`, err.message);
+    if (!res.headersSent) res.status(502).end();
+  }
+});
+
 // ─── /api/stream ───────────────────────────────────────────────────────────────
 // Proxy / transcode OneDrive or local files.
 app.get('/api/stream', async (req, res) => {

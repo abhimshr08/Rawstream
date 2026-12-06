@@ -12,6 +12,7 @@ export default function Controls({
   skip,
   mediaDuration,
   needsTranscode,
+  isHls = false,
   currentVideo,
   selectedQuality,
   setSelectedQuality,
@@ -143,6 +144,9 @@ export default function Controls({
 
     if (currentVideo?.service === 'google') {
       seekGDriveStream(seekTime);
+    } else if (isHls) {
+      // HLS exposes the full VOD timeline, so a plain currentTime seek works.
+      if (video) video.currentTime = seekTime;
     } else if (
       needsTranscode ||
       (selectedQuality && selectedQuality !== 'original') ||
@@ -284,6 +288,11 @@ export default function Controls({
   // Quality Preset Handlers
   const handleQualitySelect = (quality) => {
     if (selectedQuality === quality) return;
+    if (isHls) {
+      setShowQualityMenu(false);
+      addToast('Quality presets are disabled in HLS mode.', 'info');
+      return;
+    }
     setSelectedQuality(quality);
     setShowQualityMenu(false);
 
@@ -534,7 +543,7 @@ export default function Controls({
   }, []);
 
   // Best available total duration for the time display: prefer probed mediaDuration, fallback to live video.duration ONLY for native streams
-  const useTranscode = needsTranscode || (selectedQuality && selectedQuality !== 'original') || transcodeStartTime > 0 || (videoRef.current?.src && videoRef.current.src.includes('transcode=true'));
+  const useTranscode = !isHls && (needsTranscode || (selectedQuality && selectedQuality !== 'original') || transcodeStartTime > 0 || (videoRef.current?.src && videoRef.current.src.includes('transcode=true')));
   const totalDuration = mediaDuration > 0 
     ? mediaDuration 
     : (useTranscode ? 0 : (videoRef.current?.duration && isFinite(videoRef.current.duration) ? videoRef.current.duration : 0));
