@@ -83,6 +83,46 @@ function persistTorrentSources() {
   } catch (e) { /* best effort */ }
 }
 
+// Resolved .torrent metadata is cached on disk. Adding from this buffer skips
+// the whole peer/tracker metadata handshake, which is the slowest part of a
+// cold start on a free-tier host (and it survives process restarts).
+function torrentCacheFile(infoHash) {
+  return path.join(DATA_DIR, 'torrent-cache', `${String(infoHash).toLowerCase()}.torrent`);
+}
+
+function readCachedTorrent(infoHash) {
+  try {
+    const file = torrentCacheFile(infoHash);
+    if (!fs.existsSync(file)) return null;
+    const buffer = fs.readFileSync(file);
+    return buffer.length > 0 && buffer[0] === 100 ? buffer : null; // 'd'
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeCachedTorrent(infoHash, buffer) {
+  if (!infoHash || !buffer || !buffer.length || buffer[0] !== 100) return;
+  try {
+    const dir = path.join(DATA_DIR, 'torrent-cache');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const target = torrentCacheFile(infoHash);
+    const tmp = `${target}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, buffer);
+    fs.renameSync(tmp, target);
+
+    // Bound the cache: drop the least recently written metadata files.
+    const files = fs.readdirSync(dir).filter(f => f.endsWith('.torrent'));
+    if (files.length > 250) {
+      files
+        .map(f => ({ f, mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
+        .sort((a, b) => a.mtime - b.mtime)
+        .slice(0, files.length - 200)
+        .forEach(({ f }) => { try { fs.unlinkSync(path.join(dir, f)); } catch (e) {} });
+    }
+  } catch (e) { /* best effort */ }
+}
+
 async function getTorrentClient() {
   if (!torrentClient) {
     torrentClient = new WebTorrent({
@@ -637,17 +677,36 @@ Genießen Sie den Film!`;
     torrentSource = ensureMagnetTrackers(torrentSource);
   }
 
-  // Attempt to fetch raw torrent buffer from cache to bypass slow P2P metadata resolution
+  // Prefer metadata we already resolved: adding from a cached .torrent skips
+  // the peer/tracker metadata handshake entirely. Otherwise give the public
+  // metadata caches a very short chance (a fast CDN hit is worth ~250ms), but
+  // never wait the full 1.5s timeout before starting P2P — that wait used to be
+  // added to every cold start. The fetch keeps running in the background so the
+  // next load is instant.
   let finalSource = torrentSource;
+  let remoteCachePromise = null;
   if (infoHash && typeof torrentSource === 'string') {
-    try {
-      const cacheBuffer = await fetchTorrentFromCaches(infoHash);
-      if (cacheBuffer) {
-        finalSource = cacheBuffer;
+    const localCache = readCachedTorrent(infoHash);
+    if (localCache) {
+      finalSource = localCache;
+      console.log(`[TorrentManager] Using cached torrent metadata for ${infoHash}`);
+    } else {
+      remoteCachePromise = fetchTorrentFromCaches(infoHash).catch(() => null);
+      const early = await Promise.race([
+        remoteCachePromise,
+        new Promise((resolve) => setTimeout(() => resolve(null), 250))
+      ]);
+      if (early) {
+        finalSource = early;
+        writeCachedTorrent(infoHash, early);
+        console.log(`[TorrentManager] Fast metadata cache hit for ${infoHash}`);
       }
-    } catch (e) {
-      console.error('[TorrentManager] Cache fetch failed:', e.message);
     }
+  }
+  if (remoteCachePromise) {
+    remoteCachePromise.then((buffer) => {
+      if (buffer) writeCachedTorrent(infoHash, buffer);
+    }).catch(() => {});
   }
 
   return new Promise((resolve, reject) => {
@@ -717,8 +776,17 @@ Genießen Sie den Film!`;
       console.warn('[TorrentManager] warning:', msg);
     });
 
+    torrent.once('metadata', () => {
+      try {
+        if (torrent.torrentFile) writeCachedTorrent(torrent.infoHash, Buffer.from(torrent.torrentFile));
+      } catch (e) { /* best effort */ }
+    });
+
     torrent.once('ready', () => {
       console.log(`[TorrentManager] Torrent ready: ${torrent.name}`);
+      try {
+        if (torrent.torrentFile) writeCachedTorrent(torrent.infoHash, Buffer.from(torrent.torrentFile));
+      } catch (e) { /* best effort */ }
       // Auto re-announce if 0 peers after 10s to improve discovery
       setTimeout(() => {
         if (torrent.numPeers === 0 && !torrent.destroyed) {
@@ -1481,10 +1549,13 @@ app.get('/api/probe', async (req, res) => {
       // Tag requests coming from our own FFmpeg/ffprobe so /api/torrent/stream can
       // serve them a continuous stream while keeping the download window bounded.
       if (!isLocal || resolvedUrl.includes('/api/torrent/stream')) {
-        probeArgs.push('-headers', `X-RawStream-FFmpeg: 1\r\nUser-Agent: ${ua}\r\n`);
+        probeArgs.push('-headers', `X-RawStream-FFmpeg: 1\r\nX-RawStream-Probe: 1\r\nUser-Agent: ${ua}\r\n`);
       }
       // Bound how much ffprobe reads before it finds the stream headers.
-      probeArgs.push('-probesize', '5M', '-analyzeduration', '5M');
+      // Torrents need less: the probe must not spend a cold start downloading
+      // several megabytes that playback is waiting for.
+      const isTorrentProbe = resolvedUrl.includes('/api/torrent/stream');
+      probeArgs.push('-probesize', isTorrentProbe ? '2M' : '5M', '-analyzeduration', isTorrentProbe ? '2M' : '5M');
       probeArgs.push('-of', 'json', resolvedUrl);
 
       // Increase timeout when probing a raw torrent stream because piece
@@ -1723,7 +1794,12 @@ app.get('/api/stream', async (req, res) => {
           '-'
         ];
       } else {
-        const inputArgs = ['-fflags', '+genpts', '-probesize', '512k', '-analyzeduration', '1M'];
+        // Torrent streams are the latency-critical path: only read enough of
+        // the header to identify the streams before writing the first fragment.
+        // (Codec/extradata lives in the first few KB for MP4/MKV.)
+        const probeSize = isTorrentStream ? '256k' : '512k';
+        const analyzeDuration = isTorrentStream ? '500k' : '1M';
+        const inputArgs = ['-fflags', '+genpts', '-probesize', probeSize, '-analyzeduration', analyzeDuration];
         if (startT && startT !== '0') {
           inputArgs.push('-ss', startT);
         }
@@ -2148,8 +2224,15 @@ app.get('/api/torrent/stream', async (req, res) => {
     // continuous stream, so they keep the full range but get a bounded sliding
     // download window instead.
     const isFfmpeg = req.headers['x-rawstream-ffmpeg'] === '1';
+    const isProbe = req.headers['x-rawstream-probe'] === '1';
     const MAX_BROWSER_CHUNK = 32 * 1024 * 1024; // 32MB per browser response
     const LOOKAHEAD_BYTES = 64 * 1024 * 1024;   // keep ~64MB queued ahead
+    // ffprobe is advisory (codecs/duration): it must never out-prioritise the
+    // bytes the player is waiting for, or a cold start slows down while the
+    // probe downloads its own copy of the first pieces.
+    const priorityHigh = isProbe ? 5 : 255;
+    const priorityLow = isProbe ? 2 : 10;
+    const lookaheadBytes = isProbe ? 8 * 1024 * 1024 : LOOKAHEAD_BYTES;
 
     const rangeHeader = req.headers.range;
     let start = 0;
@@ -2203,24 +2286,17 @@ app.get('/api/torrent/stream', async (req, res) => {
       console.log(`[TorrentStream] Full stream from byte ${start}${isFfmpeg ? ' (ffmpeg)' : ''}`);
     }
 
-    // Always prioritise the container index: file start (headers) and file tail
-    // (MP4 moov / MKV cues) so seeking is possible as soon as playback starts.
+    // ── Piece selection order ─────────────────────────────────────────────────
+    // What the player needs first must be requested first. The container index
+    // (MP4 moov / MKV cues) is fetched afterwards: for MP4 without faststart it
+    // is needed to start, but for MKV/AVI/WebM it is only needed for seeks and
+    // used to compete with the opening frames on every cold start.
     const fileStartPiece = Math.max(0, Math.floor(fileOffset / pieceLength));
     const fileEndPiece = Math.max(0, Math.min(lastPiece, Math.floor((fileOffset + file.length - 1) / pieceLength)));
-    const needsEndPieces = ['.mp4', '.mkv', '.avi', '.mov', '.webm'].includes(path.extname(file.name).toLowerCase());
-    try {
-      // Only fetch the container header on the initial request; a mid-file seek
-      // does not need it and it would compete with the seek window.
-      if (start < 8 * 1024 * 1024) {
-        torrent.select(fileStartPiece, Math.min(lastPiece, fileStartPiece + 8), 255);
-      }
-      // The tail (moov/cues) is only needed until it has been verified once.
-      if (needsEndPieces && !(torrent.bitfield && torrent.bitfield.get(fileEndPiece))) {
-        torrent.select(Math.max(0, fileEndPiece - 6), fileEndPiece, 255);
-      }
-    } catch (err) {
-      console.error('[TorrentStream] Failed to select index pieces:', err.message);
-    }
+    const fileExt = path.extname(file.name).toLowerCase();
+    const needsEndPieces = ['.mp4', '.mkv', '.avi', '.mov', '.webm'].includes(fileExt);
+    const indexNeededToStart = ['.mp4', '.mov'].includes(fileExt);
+    const endPieceMissing = !(torrent.bitfield && torrent.bitfield.get(fileEndPiece));
 
     // Only FFmpeg needs the full-range guard: its FileIterator selects the whole
     // remaining file. Browsers are already bounded to a 32MB chunk, so the
@@ -2232,14 +2308,44 @@ app.get('/api/torrent/stream', async (req, res) => {
     let windowStart = startPiece;
     let windowEnd = Math.min(
       servedEndPiece,
-      Math.max(startPiece, Math.floor((absStart + LOOKAHEAD_BYTES) / pieceLength))
+      Math.max(startPiece, Math.floor((absStart + lookaheadBytes) / pieceLength))
     );
     try {
       const immediateEnd = Math.min(servedEndPiece, Math.floor((absStart + 8 * 1024 * 1024) / pieceLength));
-      torrent.select(startPiece, immediateEnd, 255);
-      if (windowEnd > immediateEnd) torrent.select(immediateEnd + 1, windowEnd, 10);
+      torrent.select(startPiece, immediateEnd, priorityHigh);
+      if (windowEnd > immediateEnd) torrent.select(immediateEnd + 1, windowEnd, priorityLow);
     } catch (err) {
       console.error('[TorrentStream] Failed to select lookahead range:', err.message);
+    }
+
+    try {
+      // The container header is only useful on (near-)initial requests; a
+      // mid-file seek does not need it and it would compete with the seek.
+      if (start < 8 * 1024 * 1024) {
+        torrent.select(fileStartPiece, Math.min(lastPiece, fileStartPiece + 8), priorityHigh);
+      }
+      if (needsEndPieces && endPieceMissing) {
+        const tailStart = Math.max(0, fileEndPiece - 6);
+        if (isProbe) {
+          // Advisory read only — never compete with playback.
+          torrent.select(tailStart, fileEndPiece, 2);
+        } else if (start > 0 || indexNeededToStart) {
+          torrent.select(tailStart, fileEndPiece, priorityHigh);
+        } else {
+          // MKV/AVI/WebM indexes are not needed to start playing. Warm them
+          // shortly after startup so later seeks are fast without stealing
+          // bandwidth from the first frames.
+          setTimeout(() => {
+            try {
+              if (torrent.destroyed) return;
+              if (torrent.bitfield && torrent.bitfield.get(fileEndPiece)) return;
+              torrent.select(tailStart, fileEndPiece, 5);
+            } catch (e) { /* torrent may be gone */ }
+          }, 2000);
+        }
+      }
+    } catch (err) {
+      console.error('[TorrentStream] Failed to select index pieces:', err.message);
     }
 
     const stream = file.createReadStream({ start, end: servedEnd });
@@ -2261,10 +2367,10 @@ app.get('/api/torrent/stream', async (req, res) => {
       bytesRead += chunk.length;
       const absPos = absStart + bytesRead;
       const curPiece = Math.floor(absPos / pieceLength);
-      const nextEnd = Math.min(servedEndPiece, Math.floor((absPos + LOOKAHEAD_BYTES) / pieceLength));
+      const nextEnd = Math.min(servedEndPiece, Math.floor((absPos + lookaheadBytes) / pieceLength));
       try {
         if (nextEnd > windowEnd) {
-          torrent.select(windowEnd + 1, nextEnd, 10);
+          torrent.select(windowEnd + 1, nextEnd, priorityLow);
           windowEnd = nextEnd;
         }
         // Slide the window for browsers too, not just FFmpeg. Without this,
@@ -3098,7 +3204,10 @@ app.get('/api/health', async (_req, res) => {
     ok: true,
     storage: durable ? 'supabase' : 'local',
     databaseConfigured: DB.configured,
-    durable
+    durable,
+    // Render sets this automatically; it makes it possible to confirm from
+    // outside which commit the running backend actually is.
+    commit: process.env.RENDER_GIT_COMMIT || null
   });
 });
 
