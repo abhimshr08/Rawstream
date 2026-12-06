@@ -2575,14 +2575,29 @@ app.get('/api/torrent/status', (req, res) => {
   const { torrent } = entry;
   entry.lastAccessed = Date.now();
 
+  const wires = Array.isArray(torrent.wires) ? torrent.wires : [];
+  const numSeeds = wires.filter((w) => w && w.isSeeder).length;
+  const numPeers = Number(torrent.numPeers || wires.length || 0);
+  const numLeechers = Math.max(0, numPeers - numSeeds);
+  const downloadSpeed = Number(torrent.downloadSpeed || 0);
+  const uploadSpeed = Number(torrent.uploadSpeed || 0);
+  // 1 Mbps = 1,000,000 bits/s. Speeds are bytes/s; *8 converts to bits/s.
+  const bytesPerSecToMbps = (bytesPerSec) => +(bytesPerSec * 8 / 1e6).toFixed(3);
+
   res.json({
     name: torrent.name,
     infoHash: torrent.infoHash,
-    downloadSpeed: torrent.downloadSpeed,
-    uploadSpeed: torrent.uploadSpeed,
-    numPeers: torrent.numPeers,
+    downloadSpeed,
+    uploadSpeed,
+    downloadSpeedMbps: bytesPerSecToMbps(downloadSpeed),
+    uploadSpeedMbps: bytesPerSecToMbps(uploadSpeed),
+    numPeers,
+    numSeeds,
+    numSeeders: numSeeds,
+    numLeechers,
     progress: torrent.progress,
     downloaded: torrent.downloaded,
+    uploaded: torrent.uploaded || 0,
     length: torrent.length,
     // Diagnostic: where this process resolved the piece metadata from and how
     // long it took (helps distinguish a cache hit from slow P2P discovery).

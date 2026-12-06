@@ -541,11 +541,29 @@ export default function Player({
         if (webtorrentStatsIntervalRef.current) clearInterval(webtorrentStatsIntervalRef.current);
         webtorrentStatsIntervalRef.current = setInterval(() => {
           if (onTorrentStats) {
+            const wires = Array.isArray(torrent.wires) ? torrent.wires : [];
+            const numSeeds = wires.filter((w) => w && w.isSeeder).length;
+            const numPeers = Number(torrent.numPeers || wires.length || 0);
+            const downloadSpeed = Number(torrent.downloadSpeed || 0);
+            const uploadSpeed = Number(torrent.uploadSpeed || 0);
             onTorrentStats({
               name: file.name,
-              speed: torrent.downloadSpeed,
-              peers: torrent.numPeers,
-              progress: torrent.progress
+              // back-compat aliases
+              speed: downloadSpeed,
+              peers: numPeers,
+              progress: torrent.progress,
+              // full tracking
+              downloadSpeed,
+              uploadSpeed,
+              downloadSpeedMbps: +(downloadSpeed * 8 / 1e6).toFixed(3),
+              uploadSpeedMbps: +(uploadSpeed * 8 / 1e6).toFixed(3),
+              numPeers,
+              numSeeds,
+              numSeeders: numSeeds,
+              numLeechers: Math.max(0, numPeers - numSeeds),
+              downloaded: torrent.downloaded || 0,
+              uploaded: torrent.uploaded || 0,
+              length: torrent.length || 0
             });
           }
         }, 1500);
