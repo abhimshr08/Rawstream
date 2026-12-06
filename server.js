@@ -2153,6 +2153,9 @@ app.get('/api/torrent/reset', (req, res) => {
   try {
     entry.torrent.destroy({ destroyStore: true });
     activeTorrents.delete(infoHash.toLowerCase());
+    // A full reset should also forget the cached .torrent metadata, otherwise
+    // the next load silently reuses it and no longer tests the cold path.
+    try { fs.unlinkSync(torrentCacheFile(infoHash)); } catch (e) { /* not cached */ }
     res.json({ success: true });
   } catch (err) {
     console.error('[TorrentReset Error]', err.message);
