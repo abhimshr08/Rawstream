@@ -2327,25 +2327,23 @@ app.get('/api/torrent/stream', async (req, res) => {
       if (start < 8 * 1024 * 1024) {
         torrent.select(fileStartPiece, Math.min(lastPiece, fileStartPiece + 8), priorityHigh);
       }
-      if (needsEndPieces && endPieceMissing) {
+      // Never speculatively fetch the file tail. Most MP4s are "faststart"
+      // (moov near the front), so pulling the last pieces wastes tens of MB
+      // that the first frames need: measured on a 2GB WEBRip, the 4.25MB moov
+      // sits at byte 32, yet the old code also fetched ~7 pieces of tail. When
+      // the moov really is at the end, the browser/ffprobe requests that range
+      // itself and the request path below promotes it to high priority.
+      // MKV/AVI/WebM indexes are only needed for seeking, so they are warmed
+      // after startup at low priority (they must not compete with playback).
+      if (!isProbe && needsEndPieces && !indexNeededToStart && endPieceMissing && start === 0) {
         const tailStart = Math.max(0, fileEndPiece - 6);
-        if (isProbe) {
-          // Advisory read only — never compete with playback.
-          torrent.select(tailStart, fileEndPiece, 2);
-        } else if (start > 0 || indexNeededToStart) {
-          torrent.select(tailStart, fileEndPiece, priorityHigh);
-        } else {
-          // MKV/AVI/WebM indexes are not needed to start playing. Warm them
-          // shortly after startup so later seeks are fast without stealing
-          // bandwidth from the first frames.
-          setTimeout(() => {
-            try {
-              if (torrent.destroyed) return;
-              if (torrent.bitfield && torrent.bitfield.get(fileEndPiece)) return;
-              torrent.select(tailStart, fileEndPiece, 5);
-            } catch (e) { /* torrent may be gone */ }
-          }, 2000);
-        }
+        setTimeout(() => {
+          try {
+            if (torrent.destroyed) return;
+            if (torrent.bitfield && torrent.bitfield.get(fileEndPiece)) return;
+            torrent.select(tailStart, fileEndPiece, 5);
+          } catch (e) { /* torrent may be gone */ }
+        }, 2000);
       }
     } catch (err) {
       console.error('[TorrentStream] Failed to select index pieces:', err.message);
