@@ -10,7 +10,7 @@
  *   so the UI can visualize which portions of the video are cached.
  */
 
-const CACHE_NAME = 'torrent-range-cache-v2';
+const CACHE_NAME = 'torrent-range-cache-v3';
 const MAX_CACHE_SIZE_BYTES = 512 * 1024 * 1024; // 512 MB max cache per torrent
 
 // In-memory tracking of cached byte ranges per torrent stream key
