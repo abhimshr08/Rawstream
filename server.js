@@ -123,6 +123,109 @@ function writeCachedTorrent(infoHash, buffer) {
   } catch (e) { /* best effort */ }
 }
 
+// Classify an MP4 from its first boxes. A "faststart" file puts `moov` before
+// `mdat`; a normal file puts it after. When it is after `mdat`, the box sizes
+// give the exact byte offset of the moov, so the tail can be fetched from there
+// instead of blindly pulling the last N pieces (which may include tens of MB
+// of media the player does not need to start).
+function parseMp4Layout(buf) {
+  let offset = 0;
+  let rel = 0;
+  while (offset + 8 <= buf.length) {
+    let size = buf.readUInt32BE(offset);
+    const type = buf.toString('latin1', offset + 4, offset + 8);
+    if (type === 'moov') return { faststart: true, moovOffset: 0 };
+    let header = 8;
+    if (size === 1) {
+      if (offset + 16 > buf.length) return null;
+      size = Number(buf.readBigUInt64BE(offset + 8));
+      header = 16;
+    }
+    if (type === 'mdat') {
+      if (size === 0) return { faststart: false, moovOffset: null };
+      return { faststart: false, moovOffset: rel + size };
+    }
+    if (size === 0 || size < header) return null;
+    rel += size;
+    offset += size;
+  }
+  return null;
+}
+
+// Read an absolute byte range out of already-verified torrent pieces. This
+// never asks the torrent for new data, so it cannot disturb piece scheduling.
+function readTorrentRange(torrent, absStart, length, cb) {
+  try {
+    const pieceLength = torrent.pieceLength || 1;
+    const first = Math.floor(absStart / pieceLength);
+    const last = Math.floor((absStart + length - 1) / pieceLength);
+    if (!torrent.bitfield || first < 0 || last >= torrent.pieces.length) {
+      cb(null);
+      return;
+    }
+    const buffers = [];
+    let remaining = last - first + 1;
+    let done = false;
+    for (let i = first; i <= last; i++) {
+      if (!torrent.bitfield.get(i)) { cb(null); return; }
+      torrent.store.get(i, {}, (err, buf) => {
+        if (done) return;
+        if (err || !buf) { done = true; cb(null); return; }
+        buffers[i - first] = buf;
+        if (--remaining === 0) {
+          done = true;
+          const joined = Buffer.concat(buffers);
+          const start = absStart - first * pieceLength;
+          cb(joined.subarray(start, start + length));
+        }
+      });
+    }
+  } catch (e) {
+    cb(null);
+  }
+}
+
+// Wait for the opening bytes (already being downloaded for playback), classify
+// the MP4, and only then fetch the tail if the moov really is at the end.
+function scheduleMp4LayoutCheck(torrent, fileOffset, fileLength, fileEndPiece, priority) {
+  if (!torrent || torrent.destroyed || torrent._rsMp4LayoutChecked) return;
+  torrent._rsMp4LayoutChecked = true;
+  const deadline = Date.now() + 12000;
+  const tick = () => {
+    if (torrent.destroyed || Date.now() > deadline) return;
+    readTorrentRange(torrent, fileOffset, 64 * 1024, (buf) => {
+      if (!buf) { setTimeout(tick, 200); return; }
+      const layout = parseMp4Layout(buf);
+      if (!layout) { setTimeout(tick, 200); return; }
+      if (layout.faststart) {
+        console.log('[TorrentStream] MP4 is faststart — tail not fetched');
+        return;
+      }
+      if (layout.moovOffset == null) {
+        console.log('[TorrentStream] MP4 layout unknown — leaving the tail to the client');
+        return;
+      }
+      try {
+        const pieceLength = torrent.pieceLength || 1;
+        // Guard against files with several mdat boxes: if the computed tail is
+        // implausibly large it is not just the moov, so fall back to the last
+        // few pieces instead of promoting a huge range.
+        const tailBytes = fileLength - layout.moovOffset;
+        const uncertain = tailBytes <= 0 || tailBytes > 32 * 1024 * 1024;
+        const moovPiece = uncertain
+          ? Math.max(0, fileEndPiece - 6)
+          : Math.max(0, Math.min(fileEndPiece, Math.floor((fileOffset + layout.moovOffset) / pieceLength)));
+        // Outrank the playback window (255): without the moov the player cannot
+        // start at all, and the client would otherwise download the whole
+        // opening window before reaching the tail.
+        torrent.select(moovPiece, fileEndPiece, priority + 1);
+        console.log(`[TorrentStream] MP4 moov at byte ${layout.moovOffset}${uncertain ? ' (uncertain)' : ''} — selecting tail from piece ${moovPiece}`);
+      } catch (e) { /* selection races are harmless */ }
+    });
+  };
+  setTimeout(tick, 100);
+}
+
 async function getTorrentClient() {
   if (!torrentClient) {
     torrentClient = new WebTorrent({
@@ -678,26 +781,30 @@ Genießen Sie den Film!`;
   }
 
   // Prefer metadata we already resolved: adding from a cached .torrent skips
-  // the peer/tracker metadata handshake entirely. Otherwise give the public
-  // metadata caches a very short chance (a fast CDN hit is worth ~250ms), but
-  // never wait the full 1.5s timeout before starting P2P — that wait used to be
-  // added to every cold start. The fetch keeps running in the background so the
-  // next load is instant.
+  // the peer/tracker metadata handshake entirely. Public metadata caches are
+  // worth waiting for when they have the torrent (a hit cuts several seconds
+  // off a cold start), so they get a short head start before P2P begins. If
+  // they miss, the wait is capped and the fetch continues in the background so
+  // the next attempt is instant.
   let finalSource = torrentSource;
   let remoteCachePromise = null;
+  let metaSource = 'p2p';
+  const addStartedAt = Date.now();
   if (infoHash && typeof torrentSource === 'string') {
     const localCache = readCachedTorrent(infoHash);
     if (localCache) {
       finalSource = localCache;
+      metaSource = 'disk';
       console.log(`[TorrentManager] Using cached torrent metadata for ${infoHash}`);
     } else {
       remoteCachePromise = fetchTorrentFromCaches(infoHash).catch(() => null);
       const early = await Promise.race([
         remoteCachePromise,
-        new Promise((resolve) => setTimeout(() => resolve(null), 250))
+        new Promise((resolve) => setTimeout(() => resolve(null), 1200))
       ]);
       if (early) {
         finalSource = early;
+        metaSource = 'cache';
         writeCachedTorrent(infoHash, early);
         console.log(`[TorrentManager] Fast metadata cache hit for ${infoHash}`);
       }
@@ -784,6 +891,7 @@ Genießen Sie den Film!`;
 
     torrent.once('ready', () => {
       console.log(`[TorrentManager] Torrent ready: ${torrent.name}`);
+      torrent._rawstreamMeta = { source: metaSource, ms: Date.now() - addStartedAt };
       try {
         if (torrent.torrentFile) writeCachedTorrent(torrent.infoHash, Buffer.from(torrent.torrentFile));
       } catch (e) { /* best effort */ }
@@ -2009,7 +2117,8 @@ app.all('/api/torrent/info', async (req, res) => {
         infoHash: cached.infoHash || requestedHash,
         duration: cached.duration || 0,
         files: cached.files,
-        cached: true
+        cached: true,
+        metaSource: 'meta-cache'
       });
       return;
     }
@@ -2026,7 +2135,10 @@ app.all('/api/torrent/info', async (req, res) => {
       name: torrent.name,
       infoHash: torrent.infoHash,
       duration: 0,
-      files
+      files,
+      // Diagnostic: where the piece metadata came from and how long it took.
+      metaSource: torrent._rawstreamMeta?.source || 'p2p',
+      metaMs: torrent._rawstreamMeta?.ms ?? null
     };
 
     // Persist the file list right away so the next load is instant. Duration is
@@ -2074,7 +2186,11 @@ app.get('/api/torrent/status', (req, res) => {
     numPeers: torrent.numPeers,
     progress: torrent.progress,
     downloaded: torrent.downloaded,
-    length: torrent.length
+    length: torrent.length,
+    // Diagnostic: where this process resolved the piece metadata from and how
+    // long it took (helps distinguish a cache hit from slow P2P discovery).
+    metaSource: torrent._rawstreamMeta?.source || null,
+    metaMs: torrent._rawstreamMeta?.ms ?? null
   });
 });
 
@@ -2327,23 +2443,26 @@ app.get('/api/torrent/stream', async (req, res) => {
       if (start < 8 * 1024 * 1024) {
         torrent.select(fileStartPiece, Math.min(lastPiece, fileStartPiece + 8), priorityHigh);
       }
-      // Never speculatively fetch the file tail. Most MP4s are "faststart"
-      // (moov near the front), so pulling the last pieces wastes tens of MB
-      // that the first frames need: measured on a 2GB WEBRip, the 4.25MB moov
-      // sits at byte 32, yet the old code also fetched ~7 pieces of tail. When
-      // the moov really is at the end, the browser/ffprobe requests that range
-      // itself and the request path below promotes it to high priority.
-      // MKV/AVI/WebM indexes are only needed for seeking, so they are warmed
-      // after startup at low priority (they must not compete with playback).
-      if (!isProbe && needsEndPieces && !indexNeededToStart && endPieceMissing && start === 0) {
-        const tailStart = Math.max(0, fileEndPiece - 6);
-        setTimeout(() => {
-          try {
-            if (torrent.destroyed) return;
-            if (torrent.bitfield && torrent.bitfield.get(fileEndPiece)) return;
-            torrent.select(tailStart, fileEndPiece, 5);
-          } catch (e) { /* torrent may be gone */ }
-        }, 2000);
+      // Never blindly prefetch the file tail. Faststart MP4s keep the moov at
+      // the front, so pulling the last pieces wastes tens of MB the first
+      // frames need. Instead: for MP4/MOV, wait for the opening bytes (which
+      // playback already selects), classify the box order, and only if the
+      // moov is at the end select the exact range from the moov to EOF at a
+      // priority above the playback window. MKV/AVI/WebM indexes are only
+      // needed for seeking, so they are warmed after startup at low priority.
+      if (!isProbe && needsEndPieces && endPieceMissing && start === 0) {
+        if (indexNeededToStart) {
+          scheduleMp4LayoutCheck(torrent, fileOffset, file.length, fileEndPiece, priorityHigh);
+        } else {
+          const tailStart = Math.max(0, fileEndPiece - 6);
+          setTimeout(() => {
+            try {
+              if (torrent.destroyed) return;
+              if (torrent.bitfield && torrent.bitfield.get(fileEndPiece)) return;
+              torrent.select(tailStart, fileEndPiece, 5);
+            } catch (e) { /* torrent may be gone */ }
+          }, 2000);
+        }
       }
     } catch (err) {
       console.error('[TorrentStream] Failed to select index pieces:', err.message);
