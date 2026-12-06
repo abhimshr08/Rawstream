@@ -1677,7 +1677,12 @@ app.get('/api/probe', async (req, res) => {
       const container   = meta.format.format_name || '';
       const videoCodec  = video ? video.codec_name : '';
       const audioCodec  = audio ? audio.codec_name : '';
-      const duration    = parseFloat(meta.format.duration) || 0;
+      // Container duration is preferred; some valid files put duration on the
+      // individual streams (or nowhere). Fall back so the UI timer can show the
+      // total instead of 00:00 on an otherwise-playable file.
+      const formatDuration = parseFloat(meta.format.duration);
+      const streamDuration = (video && parseFloat(video.duration)) || (audio && parseFloat(audio.duration)) || 0;
+      const duration = (isFinite(formatDuration) && formatDuration > 0 ? formatDuration : 0) || streamDuration || 0;
 
       const supportedContainers   = ['mp4','mov','webm','ogg','isom'];
       const supportedVideoCodecs  = ['h264','vp8','vp9','av1'];

@@ -1004,7 +1004,8 @@ export default function App() {
           })
           .then(meta => {
             logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
-            setMediaDuration(meta.duration || 0);
+            const d = Number(meta.duration);
+            if (d > 0) setMediaDuration(d);
             setNeedsTranscode(!!meta.needsTranscode);
             setVcodec(meta.videoCodec || '');
             setAcodec(meta.audioSupported === false ? 'aac' : (meta.audioCodec || 'aac'));
@@ -1036,7 +1037,7 @@ export default function App() {
               // Start with direct playback; the background probe below decides
               // whether this torrent truly needs re-encoding (e.g. HEVC/x265).
               setNeedsTranscode(false);
-              setMediaDuration(mergedInfo.duration || 0);
+              if (Number(mergedInfo.duration) > 0) setMediaDuration(Number(mergedInfo.duration));
               setVcodec('');  // empty -> server won't -c:v copy unsupported HEVC
               setAcodec('aac');  // normalize audio to AAC
 
@@ -1065,7 +1066,8 @@ export default function App() {
                 .then(res => { if (res.ok) return res.json(); throw new Error(`HTTP ${res.status}`); })
                 .then(meta => {
                   logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
-                  setMediaDuration(meta.duration || 0);
+                  const d = Number(meta.duration);
+                  if (d > 0) setMediaDuration(d);
                   setNeedsTranscode(!!meta.needsTranscode);
                   setVcodec(meta.videoCodec || '');
                   setAcodec(meta.audioSupported === false ? 'aac' : (meta.audioCodec || 'aac'));
@@ -1163,7 +1165,8 @@ export default function App() {
       })
       .then(meta => {
         logDebug(`[Torrent File Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}`);
-        setMediaDuration(meta.duration || 0);
+        const d = Number(meta.duration);
+        if (d > 0) setMediaDuration(d);
         setNeedsTranscode(!!meta.needsTranscode);
         setVcodec(meta.videoCodec || '');
         setAcodec(meta.audioSupported === false ? 'aac' : (meta.audioCodec || 'aac'));
