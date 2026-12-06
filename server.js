@@ -1662,8 +1662,7 @@ app.get('/api/probe', async (req, res) => {
       // Bound how much ffprobe reads before it finds the stream headers.
       // Torrents need less: the probe must not spend a cold start downloading
       // several megabytes that playback is waiting for.
-      const isTorrentProbe = resolvedUrl.includes('/api/torrent/stream');
-      probeArgs.push('-probesize', isTorrentProbe ? '2M' : '5M', '-analyzeduration', isTorrentProbe ? '2M' : '5M');
+      probeArgs.push('-probesize', '5M', '-analyzeduration', '5M');
       probeArgs.push('-of', 'json', resolvedUrl);
 
       // Increase timeout when probing a raw torrent stream because piece
@@ -1694,7 +1693,10 @@ app.get('/api/probe', async (req, res) => {
       const needsTranscode     = !containerSupported || !videoSupported || !audioSupported;
 
       const result = { needsTranscode, container, videoCodec, audioCodec, duration, videoSupported, audioSupported, containerSupported };
-      setProbeCache(probeCacheKey, result);
+      // Do not cache a result with no duration: a probe that ran while pieces
+      // were still downloading (or could not read Duration yet) must not poison
+      // the cache for 10 minutes. A later probe can still find the total.
+      if (result.duration > 0) setProbeCache(probeCacheKey, result);
       // Remember the resolved duration for this torrent so /api/torrent/info can
       // answer instantly next time without another metadata probe.
       try {
