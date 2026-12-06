@@ -56,6 +56,37 @@ It utilizes a high-performance backend transcoding proxy powered by **WebTorrent
 
 ---
 
+## 🎞️ Playback Pipeline & Seeking
+
+Video is delivered as **progressive fragmented MP4**, not HLS. The pipeline is
+built around the constraints of a free Render instance (0.1 CPU, 512 MB, no
+persistent disk):
+
+*   **Probe-driven transcoding.** `ffprobe` inspects the source first. Browser-friendly files play natively; FFmpeg is only started when the container or codecs are unsupported (HEVC in Chromium, AC-3/E-AC-3/DTS audio, VC-1, MPEG-2, …).
+*   **Remux before re-encode.** Torrent video is stream-copied into fMP4 by default; only genuinely undecodable codecs are re-encoded. Audio is normalised to AAC so audio always plays.
+*   **Seek without re-encoding from zero.** The seek offset is passed as an input `-ss`, so FFmpeg starts near the target and the first frame arrives after a few hundred KB.
+*   **Warm transcode cache.** Recently visited seek positions stay on disk (LRU, `MAX_ACTIVE_TRANSCODES`, default `3`). Idle encoders are paused rather than killed, so returning to an already-watched position replays instantly with no new FFmpeg process.
+*   **Piece prefetch while scrubbing.** Dragging the progress bar asks `GET /api/torrent/prefetch` to prioritise an ~8 MB piece window around the target, so the real seek usually finds the bytes already downloaded.
+*   **Reusable torrent store.** Downloaded pieces survive server process restarts and are re-verified by WebTorrent on re-add, so a restart does not force a full re-download. (A full Render redeploy still starts with an empty disk.) Stores idle longer than `TORRENT_STORE_TTL_HOURS` (default `24`, `0` disables the store) are pruned.
+*   **Bounded resources.** Browsers are served at most 32 MB per range response, and FFmpeg throttles itself once it is `TRANSCODE_MAX_AHEAD_BYTES` (default `96 MB`) ahead of the player.
+*   **Self-healing seeks.** A stalled or 404'd torrent stream reloads the player at the same position with a cache-busting `_rs` parameter and re-seeks, instead of leaving playback stuck.
+
+### Why HLS is not used
+
+HLS was evaluated and deliberately rejected for the current deployment. Its
+segments are independent, which would make any previously transcoded position
+cheap to replay and allow adaptive bitrate switching. But `hls.js` can only
+append a **complete** segment, so the first frame waits for a full segment to be
+downloaded and transcoded — on 0.1 CPU that is slower than progressive fMP4,
+which starts after the first few hundred KB. Per-segment FFmpeg process spawns
+are also expensive at that CPU budget, and segment boundaries would round every
+seek to the start of a segment. The warm transcode cache already provides most
+of the seek-replay benefit without the startup penalty. HLS becomes the better
+choice on an instance with a real CPU allowance, or if adaptive bitrate and
+multi-audio/subtitle renditions become requirements.
+
+---
+
 ## 🛠️ Installation & Setup (Local Development)
 
 ### Prerequisites
