@@ -1778,8 +1778,11 @@ app.get('/api/probe', async (req, res) => {
 // ─── /api/hls ─────────────────────────────────────────────────────────────────
 // HLS output for devices/browsers where progressive MP4 playback is unreliable
 // (LG webOS, Android TV, older Chromium). The playlist is a plain VOD list built
-// from the probed duration; segments are remuxed on demand with `-c:v copy`
-// (cheap enough for the free 0.1-CPU host) and cached on disk.
+// from the probed duration; segments are generated on demand and cached on
+// disk. Segment 0 is stream-copied; later segments are re-encoded to H.264/AAC
+// with exact keyframes at the requested boundary so consecutive segments stay
+// contiguous regardless of the source's keyframe spacing. Home-hosted servers
+// have CPU headroom; progressive playback (`?hls=0`) remains lossless.
 const HLS_SEGMENT_SECONDS = 4;
 const HLS_CACHE_DIR = path.join(__dirname, 'scratch', 'hls_cache');
 const HLS_CACHE_MAX_BYTES = (parseInt(process.env.HLS_CACHE_MAX_MB || '', 10) || 1500) * 1024 * 1024;
@@ -1787,16 +1790,38 @@ const hlsInflight = new Map();
 const hlsWaiters = [];
 let hlsActiveGenerations = 0;
 
+// A torrent's segment length is derived from its GOP once, then reused. Without
+// this, every playlist refresh could report a slightly different EXTINF and
+// shift every segment boundary, invalidating the segment cache.
+const hlsSegmentSecondsMemo = new Map();
+function hlsSegSecondsKey(infoHash, fileIndex, variant) {
+  return `${infoHash}:${fileIndex}:${variant}`;
+}
+
 function hlsSourceUrl(infoHash, fileIndex) {
   return `http://127.0.0.1:${PORT}/api/torrent/stream?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${encodeURIComponent(fileIndex)}`;
 }
 
+// The `_v3` suffix invalidates segments cached by earlier HLS output format
+// changes so an upgraded server never serves a stale/bad segment.
 function hlsVariantKey(vcodec, acodec) {
-  return `${(vcodec || 'auto').toLowerCase()}_${(acodec || 'auto').toLowerCase()}`;
+  return `${(vcodec || 'auto').toLowerCase()}_${(acodec || 'auto').toLowerCase()}_v3`;
 }
 
-function hlsSegmentPath(infoHash, fileIndex, variant, index) {
-  return path.join(HLS_CACHE_DIR, infoHash, String(fileIndex), variant, `${index}.ts`);
+// The cache key includes the exact start offset, not just the index. Segment
+// boundaries are derived from a GOP probe, and that probe can drift by a few
+// hundredths of a second (or more on long-GOP sources) between playlist
+// requests. Reusing `<index>.ts` across different boundaries makes neighbouring
+// segments overlap, which players reject as
+// "Parsed buffers not in DTS sequence". Keying by index + start keeps every
+// cached segment aligned with the playlist that asked for it.
+function hlsSegmentStartTag(start) {
+  const ms = Number(start);
+  return Number.isFinite(ms) && ms > 0 ? Math.round(ms * 1000) : 0;
+}
+
+function hlsSegmentPath(infoHash, fileIndex, variant, index, start = 0) {
+  return path.join(HLS_CACHE_DIR, infoHash, String(fileIndex), variant, `${index}-${hlsSegmentStartTag(start)}.ts`);
 }
 
 function hlsAudioArgs(acodec) {
@@ -1854,7 +1879,21 @@ function pruneHlsCache() {
   }, 2000);
 }
 
-function generateHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec, cachePath }) {
+async function generateHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec, cachePath }) {
+  // `-c:v copy` can only cut on keyframes, so it cannot produce uniform,
+  // contiguous segments from sources whose keyframes don't line up (extra or
+  // irregular IDR frames, short/long GOPs). A slight overlap in output
+  // timestamps makes players abort with "Parsed buffers not in DTS sequence",
+  // while a small gap is harmless. Only segment 0 can safely use copy: it
+  // starts on a keyframe and no previous segment can overlap it. Every later
+  // segment is re-encoded with an exact keyframe at the requested boundary,
+  // `-ss` accurate seek, and `-output_ts_offset`, giving uniform, contiguous
+  // timestamps no matter what keyframes the source really has. Trade-off: HLS
+  // on TV re-encodes to H.264/AAC; progressive playback (`?hls=0`) remains
+  // lossless. Re-encoding every segment on a home server is comfortably faster
+  // than realtime for 1080p.
+  const copyMode = start === 0;
+
   return new Promise((resolve, reject) => {
     fs.mkdirSync(path.dirname(cachePath), { recursive: true });
     const tmpPath = `${cachePath}.part-${process.pid}-${Date.now()}`;
@@ -1868,16 +1907,30 @@ function generateHlsSegment({ infoHash, fileIndex, index, start, length, vcodec,
       '-hide_banner', '-loglevel', 'error',
       '-fflags', '+genpts+fastseek',
       '-probesize', '1M', '-analyzeduration', '1M',
-      '-ss', start.toFixed(3),
+      // Seek a hair past the boundary for stream copy. Asking FFmpeg for a
+      // timestamp that is exactly on (or a millisecond before) the segment's
+      // keyframe makes it fall back to reading from byte 0 for some MP4s, which
+      // produces a double-length segment whose timestamps restart at zero —
+      // the player then fails with "Parsed buffers not in DTS sequence". A 10ms
+      // nudge avoids FFmpeg's read-from-zero fallback for some MP4s; accurate
+      // seek (the default) still trims to the requested boundary.
+      '-ss', (start > 0 ? start + 0.01 : 0).toFixed(3),
       '-headers', `X-RawStream-FFmpeg: 1\r\nUser-Agent: ${ua}\r\n`,
       '-protocol_whitelist', FFMPEG_PROTOCOLS,
       '-i', source,
-      // Cut just before the next keyframe. Copying the exact keyframe at the
-      // boundary would duplicate it in both segments and make their PTS overlap.
-      '-t', Math.max(0.2, length - 0.2).toFixed(3),
+      // `-c copy` can only cut on keyframes and stops a fraction past the cut
+      // point (B-frame reordering); the 0.35s margin keeps the tail from
+      // overlapping the next keyframe. Re-encoded segments are frame-exact; a
+      // hair under `length` avoids emitting a frame that belongs to the next
+      // segment.
+      '-t', (copyMode ? Math.max(0.2, length - 0.35) : Math.max(0.2, length - 0.06)).toFixed(3),
       '-map', '0:v:0', '-map', '0:a:0?',
-      '-c:v', 'copy',
-      ...hlsAudioArgs(acodec),
+      ...(copyMode
+        ? ['-c:v', 'copy', ...hlsAudioArgs(acodec)]
+        // Re-encoded segment: `-ss` accurate seek + x264 IDR at output start.
+        : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
+           '-pix_fmt', 'yuv420p',
+           '-c:a', 'aac', '-b:a', '160k', '-ac', '2']),
       // Keep PTS continuous across independently generated segments, otherwise
       // every segment restarts at 0 and players see a timestamp jump.
       '-output_ts_offset', start.toFixed(3),
@@ -1886,7 +1939,7 @@ function generateHlsSegment({ infoHash, fileIndex, index, start, length, vcodec,
       '-f', 'mpegts', 'pipe:1'
     ];
 
-    console.log(`[HLS] Generating segment ${index} (${start.toFixed(1)}s +${length.toFixed(1)}s) v=${vcodec || '?'} a=${acodec || '?'}`);
+    console.log(`[HLS] Generating segment ${index} (${start.toFixed(1)}s +${length.toFixed(1)}s) v=${vcodec || '?'} a=${acodec || '?'} ${copyMode ? 'copy' : 'encode'}`);
     const ff = spawn(FFMPEG, args);
     let stderr = '';
     ff.stdout.pipe(out);
@@ -1924,7 +1977,7 @@ function generateHlsSegment({ infoHash, fileIndex, index, start, length, vcodec,
 
 function serveHlsFile(req, res, filePath) {
   let stat;
-  try { stat = fs.statSync(filePath); } catch (e) { res.status(404).end(); return; }
+  try { stat = fs.statSync(filePath); } catch (e) { console.warn(`[HLS] 404 serving ${filePath}`); res.status(404).end(); return; }
   res.setHeader('Content-Type', 'video/mp2t');
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
@@ -1991,7 +2044,7 @@ function probeHlsGop(filePath) {
 // byte range and caps how many FFmpeg remuxes run at once on the small host.
 async function ensureHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec }) {
   const variant = hlsVariantKey(vcodec, acodec);
-  const cachePath = hlsSegmentPath(infoHash, fileIndex, variant, index);
+  const cachePath = hlsSegmentPath(infoHash, fileIndex, variant, index, start);
   if (fs.existsSync(cachePath)) return cachePath;
 
   let job = hlsInflight.get(cachePath);
@@ -2046,8 +2099,14 @@ app.get('/api/hls/playlist.m3u8', async (req, res) => {
   }
 
   const variant = hlsVariantKey(vcodec, acodec);
-  const seg0Path = hlsSegmentPath(infoHash, fileIndex, variant, 0);
-  let segmentSeconds = parseFloat(req.query.seg);
+  const segKey = hlsSegSecondsKey(infoHash, fileIndex, variant);
+  const seg0Path = hlsSegmentPath(infoHash, fileIndex, variant, 0, 0);
+  // Prefer the length this torrent already settled on so repeated playlist
+  // fetches cannot shift every segment boundary.
+  let segmentSeconds = hlsSegmentSecondsMemo.get(segKey);
+  if (!(Number.isFinite(segmentSeconds) && segmentSeconds > 0)) {
+    segmentSeconds = parseFloat(req.query.seg);
+  }
   if (!(Number.isFinite(segmentSeconds) && segmentSeconds > 0)) {
     if (fs.existsSync(seg0Path)) {
       segmentSeconds = await probeHlsSegmentDuration(seg0Path);
@@ -2090,6 +2149,7 @@ app.get('/api/hls/playlist.m3u8', async (req, res) => {
   }
   if (!(Number.isFinite(segmentSeconds) && segmentSeconds > 0)) segmentSeconds = 6;
   segmentSeconds = Math.min(20, Math.max(2, segmentSeconds));
+  hlsSegmentSecondsMemo.set(segKey, segmentSeconds);
 
   const segmentCount = Math.max(1, Math.ceil(duration / segmentSeconds));
   const targetDuration = Math.ceil(segmentSeconds);
@@ -2148,7 +2208,14 @@ app.get('/api/hls/segment.ts', async (req, res) => {
     return;
   }
 
-  let segmentSeconds = parseFloat(req.query.seg);
+  // Match the playlist this segment came from. The memo (set when the playlist
+  // was rendered) wins over the query so a stale/rounded `seg` cannot shift the
+  // boundary and overlap the neighbouring segment.
+  const variant = hlsVariantKey(vcodec, acodec);
+  let segmentSeconds = hlsSegmentSecondsMemo.get(hlsSegSecondsKey(infoHash, fileIndex, variant));
+  if (!(Number.isFinite(segmentSeconds) && segmentSeconds > 0)) {
+    segmentSeconds = parseFloat(req.query.seg);
+  }
   if (!(Number.isFinite(segmentSeconds) && segmentSeconds > 0)) segmentSeconds = 6;
   segmentSeconds = Math.min(20, Math.max(2, segmentSeconds));
 
