@@ -983,6 +983,60 @@ export default function Player({
                     currentVideo?.streamUrl?.includes('infoHash=') ||
                     (currentVideo?.id && /^[a-fA-F0-9]{40}$/.test(currentVideo.id));
 
+  // ── Live swarm/cache stats for SERVER streaming mode ─────────────────────
+  // Browser P2P pushes its own stats; server mode must poll /api/torrent/status.
+  useEffect(() => {
+    const isTorrent = currentVideo?.service === 'torrent';
+    const isServer = torrentPlayerMode === 'server';
+    const infoHash = currentVideo?.id ? String(currentVideo.id).toLowerCase() : '';
+    if (!isTorrent || !isServer || !infoHash || typeof onTorrentStats !== 'function') return;
+
+    let cancelled = false;
+
+    const pushStats = async () => {
+      try {
+        const res = await fetch(`${apiBaseUrl}/api/torrent/status?infoHash=${encodeURIComponent(infoHash)}`);
+        if (!res.ok) return; // 202/404 while adding, 4xx/5xx, etc.
+        const status = await res.json();
+        if (cancelled) return;
+
+        const downloadSpeed = Number(status.downloadSpeed || 0);
+        const uploadSpeed = Number(status.uploadSpeed || 0);
+        const numPeers = Number(status.numPeers || 0);
+        const numSeeds = Number(status.numSeeds ?? status.numSeeders ?? 0);
+        const numLeechers = Number(status.numLeechers ?? Math.max(0, numPeers - numSeeds));
+        const downloaded = Number(status.downloaded || 0);
+        const uploaded = Number(status.uploaded || 0);
+        const length = Number(status.length || 0);
+        const progress = Number(status.progress || 0);
+
+        onTorrentStats({
+          name: status.name || currentVideo?.name || currentVideo?.title || 'Torrent file',
+          // back-compat aliases
+          speed: downloadSpeed,
+          peers: numPeers,
+          progress,
+          // full tracking
+          downloadSpeed,
+          uploadSpeed,
+          downloadSpeedMbps: status.downloadSpeedMbps ?? +(downloadSpeed * 8 / 1e6).toFixed(3),
+          uploadSpeedMbps: status.uploadSpeedMbps ?? +(uploadSpeed * 8 / 1e6).toFixed(3),
+          numPeers,
+          numSeeds,
+          numSeeders: numSeeds,
+          numLeechers,
+          downloaded,
+          uploaded,
+          length
+        });
+      } catch (e) { /* transient poll errors are harmless */ }
+    };
+
+    pushStats();
+    const pollId = setInterval(pushStats, 1500);
+    return () => { cancelled = true; clearInterval(pollId); };
+  }, [currentVideo?.id, currentVideo?.service, currentVideo?.name, currentVideo?.title, torrentPlayerMode, apiBaseUrl, onTorrentStats]);
+
   useEffect(() => {
     const isServerTorrentBuffering =
       currentVideo?.service === 'torrent' &&
