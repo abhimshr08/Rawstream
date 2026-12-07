@@ -1254,6 +1254,10 @@ function cleanWebTorrentTempDir() {
 
 // ─── App setup ─────────────────────────────────────────────────────────────────
 const app = express();
+// Render terminates TLS in front of us, so trust exactly one proxy hop. This
+// makes req.ip the real client without letting a spoofed X-Forwarded-For header
+// choose its own rate-limit bucket.
+app.set('trust proxy', 1);
 
 // Global CORS Middleware to support cross-origin frontend (e.g. GitHub Pages).
 // Reflect only known origins instead of `*`: the streaming/probing endpoints
@@ -1289,6 +1293,13 @@ app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, PATCH, DELETE');
   res.setHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Authorization,x-auth-token');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  // Auth responses carry bearer tokens; never let a proxy or browser cache them.
+  if (req.path.startsWith('/api/auth/')) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+  }
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
   }
@@ -2981,8 +2992,10 @@ app.get('/api/torrent/stream', async (req, res) => {
 const DATA_DIR = fs.existsSync('/data') ? '/data/rawstream' : path.join(process.cwd(), 'data');
 const STORE_DOCUMENTS = ['users.json', 'sessions.json', 'history.json', 'torrent-meta.json'];
 
-// Sessions persist for 30 days after login (regardless of activity)
+// Sessions persist for 30 days after login (regardless of activity). Admin
+// tokens are more valuable, so they get a shorter 7-day absolute lifetime.
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const ADMIN_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Supabase (or any Postgres) connection. Never expose this value to the browser.
 const DATABASE_URL = (process.env.DATABASE_URL || process.env.SUPABASE_DB_URL || '').trim();
@@ -3183,7 +3196,8 @@ function evictExpiredSessions() {
   const now = Date.now();
   let evicted = 0;
   for (const [token, session] of activeSessions.entries()) {
-    if (now - session.loginTime > SESSION_TTL_MS) {
+    const ttl = session.isAdmin ? ADMIN_SESSION_TTL_MS : SESSION_TTL_MS;
+    if (now - session.loginTime > ttl) {
       activeSessions.delete(token);
       evicted++;
     }
@@ -3194,6 +3208,29 @@ function evictExpiredSessions() {
   }
 }
 
+// Each successful login mints a new token but the old one stays valid for 30
+// days. Without a cap, a single account can accumulate hundreds of live tokens
+// (and every one is a credential if localStorage is ever read). Keep the newest
+// N per username; older devices get logged out.
+const MAX_SESSIONS_PER_USER = 10;
+function pruneSessionsForUser(username, keep = MAX_SESSIONS_PER_USER) {
+  const matching = [];
+  for (const [token, session] of activeSessions.entries()) {
+    if (session.username === username) matching.push([token, session]);
+  }
+  if (matching.length <= keep) return 0;
+  matching.sort((a, b) => (b[1].loginTime || 0) - (a[1].loginTime || 0));
+  let removed = 0;
+  for (const [token] of matching.slice(keep)) {
+    activeSessions.delete(token);
+    removed++;
+  }
+  if (removed > 0) {
+    console.log(`[Sessions] Pruned ${removed} stale session(s) for "${username}" (kept newest ${keep}).`);
+  }
+  return removed;
+}
+
 // Boot: restore sessions from disk, evicting any that are already expired
 const activeSessions = new Map(); // key: sessionToken, value: { username, isAdmin, loginTime }
 {
@@ -3201,7 +3238,8 @@ const activeSessions = new Map(); // key: sessionToken, value: { username, isAdm
   const now = Date.now();
   let loaded = 0;
   for (const [token, session] of Object.entries(persisted)) {
-    if (now - session.loginTime <= SESSION_TTL_MS) {
+    const ttl = session.isAdmin ? ADMIN_SESSION_TTL_MS : SESSION_TTL_MS;
+    if (now - session.loginTime <= ttl) {
       activeSessions.set(token, session);
       loaded++;
     }
@@ -3298,9 +3336,14 @@ async function syncAdminUser() {
       console.warn('[AdminSync] Using default admin/admin (development only).');
       adminPassword = 'admin';
     }
+  } else if (isProdLike && adminPassword.length < 12) {
+    // Do not lock the operator out, but make the risk impossible to miss.
+    console.warn(`[AdminSync] ADMIN_PASSWORD is only ${adminPassword.length} characters. Use at least 12 mixed characters; the login endpoint throttles guesses but a weak password is still guessable offline.`);
   }
 
   const users = getUsers();
+  const previousAdmin = users[adminUsername];
+  const passwordChanged = !!previousAdmin && !verifyPassword(previousAdmin, adminPassword);
   const { salt, passwordHash, passwordAlgo } = hashPassword(adminPassword);
 
   users[adminUsername] = {
@@ -3309,9 +3352,25 @@ async function syncAdminUser() {
     passwordHash: passwordHash,
     passwordAlgo,
     isAdmin: true,
-    createdAt: users[adminUsername]?.createdAt || Date.now()
+    createdAt: previousAdmin?.createdAt || Date.now()
   };
   await saveUsers(users);
+
+  // Rotating ADMIN_PASSWORD must also revoke tokens minted under the old one,
+  // otherwise a leaked bearer token survives the exact incident response that
+  // should kill it.
+  if (passwordChanged) {
+    let revoked = 0;
+    for (const [token, session] of activeSessions.entries()) {
+      if (session.username === adminUsername) {
+        activeSessions.delete(token);
+        revoked++;
+      }
+    }
+    if (revoked > 0) await saveSessions();
+    console.log(`[AdminSync] Admin password changed; revoked ${revoked} existing admin session(s).`);
+  }
+
   console.log(`[AdminSync] Admin user "${adminUsername}" synchronized successfully.`);
 }
 
@@ -3337,19 +3396,142 @@ function authenticateAdmin(req) {
   if (!token) return null;
   const session = activeSessions.get(token);
   if (session && session.isAdmin) {
+    if (Date.now() - (session.loginTime || 0) > ADMIN_SESSION_TTL_MS) {
+      activeSessions.delete(token);
+      void saveSessions();
+      return null;
+    }
     return session;
   }
   return null;
+}
+
+function getRequestToken(req) {
+  const customHeader = req.headers['x-auth-token'];
+  const authHeader = req.headers['authorization'];
+  return customHeader || (authHeader && authHeader.split(' ')[1]) || null;
+}
+
+// ─── Auth brute-force throttling ─────────────────────────────────────────────
+// In-memory counters keyed by client IP and by username. Render terminates TLS
+// in front of the app, so req.ip resolves the real client through the trusted
+// proxy hop. Five failures in fifteen minutes locks both buckets for the rest
+// of the window. This is not a WAF, but it makes guessing ADMIN_PASSWORD over
+// HTTP impractical.
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_IP_MAX_FAILURES = 5;
+const AUTH_USER_MAX_FAILURES = 20; // higher so an attacker cannot trivially lock the admin account
+const authFailures = new Map(); // key -> { count, first, blockedUntil }
+
+function clientIp(req) {
+  // Express resolves this through the trusted proxy hop configured above.
+  if (req.ip) return req.ip;
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.length > 0) {
+    return forwarded.split(',').pop().trim();
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function authThrottleKeys(req, username) {
+  const ip = clientIp(req);
+  const user = String(username || '').trim().toLowerCase().slice(0, 64);
+  return [`ip:${ip}`, `user:${user}`];
+}
+
+function authThrottleRemainingMs(keys) {
+  const now = Date.now();
+  let remaining = 0;
+  for (const key of keys) {
+    const entry = authFailures.get(key);
+    if (entry && entry.blockedUntil > now) {
+      remaining = Math.max(remaining, entry.blockedUntil - now);
+    }
+  }
+  return remaining;
+}
+
+function recordAuthFailure(keys) {
+  const now = Date.now();
+  for (const key of keys) {
+    const entry = authFailures.get(key) || { count: 0, first: now, blockedUntil: 0 };
+    if (now - entry.first > AUTH_WINDOW_MS) {
+      entry.count = 0;
+      entry.first = now;
+      entry.blockedUntil = 0;
+    }
+    entry.count += 1;
+    const limit = key.startsWith('ip:') ? AUTH_IP_MAX_FAILURES : AUTH_USER_MAX_FAILURES;
+    if (entry.count >= limit) {
+      entry.blockedUntil = now + AUTH_WINDOW_MS;
+    }
+    authFailures.set(key, entry);
+  }
+}
+
+function clearAuthFailures(keys) {
+  for (const key of keys) authFailures.delete(key);
+}
+
+// Keep the throttle map bounded; unref so it never holds the process open.
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, entry] of authFailures.entries()) {
+    const expiredBlock = !entry.blockedUntil || entry.blockedUntil < now;
+    if (expiredBlock && now - entry.first > AUTH_WINDOW_MS * 2) {
+      authFailures.delete(key);
+    }
+  }
+}, 30 * 60 * 1000).unref?.();
+
+// A successful login must take roughly as long whether or not the username
+// exists, otherwise response timing leaks valid admin usernames.
+const DUMMY_USER = hashPassword(crypto.randomBytes(32).toString('hex'));
+
+// Account creation is cheap for us and expensive to abuse; cap it per IP.
+const REGISTER_WINDOW_MS = 60 * 60 * 1000;
+const REGISTER_MAX_PER_IP = 10;
+const registerAttempts = new Map(); // ip -> { count, first }
+
+function registerThrottleRemainingMs(req) {
+  const ip = clientIp(req);
+  const entry = registerAttempts.get(ip);
+  if (!entry) return 0;
+  if (Date.now() - entry.first > REGISTER_WINDOW_MS) {
+    registerAttempts.delete(ip);
+    return 0;
+  }
+  return entry.count >= REGISTER_MAX_PER_IP
+    ? REGISTER_WINDOW_MS - (Date.now() - entry.first)
+    : 0;
+}
+
+function recordRegisterAttempt(req) {
+  const ip = clientIp(req);
+  const now = Date.now();
+  const entry = registerAttempts.get(ip);
+  if (!entry || now - entry.first > REGISTER_WINDOW_MS) {
+    registerAttempts.set(ip, { count: 1, first: now });
+  } else {
+    entry.count += 1;
+  }
 }
 
 // ─── Auth Endpoints ───────────────────────────────────────────────────────────
 app.post('/api/auth/register', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
   try {
+    const throttleMs = registerThrottleRemainingMs(req);
+    if (throttleMs > 0) {
+      res.setHeader('Retry-After', String(Math.ceil(throttleMs / 1000)));
+      res.status(429).json({ error: 'Too many accounts created from this address. Try again later.' });
+      return;
+    }
+
     const raw = await readRawBody(req);
     const { username, password } = JSON.parse(raw.toString() || '{}');
 
-    if (!username || !password) {
+    if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
       res.status(400).json({ error: 'Username and password are required' });
       return;
     }
@@ -3389,12 +3571,15 @@ app.post('/api/auth/register', async (req, res) => {
     };
     await saveUsers(users);
 
+    recordRegisterAttempt(req);
+
     const token = crypto.randomBytes(32).toString('hex');
     activeSessions.set(token, {
       username: cleanUsername,
       isAdmin: false,
       loginTime: Date.now()
     });
+    pruneSessionsForUser(cleanUsername, MAX_SESSIONS_PER_USER);
     await saveSessions();
 
     res.json({ success: true, token, username: cleanUsername, isAdmin: false });
@@ -3409,19 +3594,39 @@ app.post('/api/auth/login', async (req, res) => {
     const raw = await readRawBody(req);
     const { username, password } = JSON.parse(raw.toString() || '{}');
 
-    if (!username || !password) {
+    if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
       res.status(400).json({ error: 'Username and password are required' });
       return;
     }
 
     const cleanUsername = username.trim();
+    if (cleanUsername.length === 0 || cleanUsername.length > 64) {
+      res.status(400).json({ error: 'Invalid username or password' });
+      return;
+    }
+
+    const throttleKeys = authThrottleKeys(req, cleanUsername);
+    const throttleMs = authThrottleRemainingMs(throttleKeys);
+    if (throttleMs > 0) {
+      res.setHeader('Retry-After', String(Math.ceil(throttleMs / 1000)));
+      res.status(429).json({ error: 'Too many failed sign-in attempts. Try again in a few minutes.' });
+      return;
+    }
+
     const users = getUsers();
     const user = users[cleanUsername];
 
-    if (!user || !verifyPassword(user, password)) {
+    // Always run the scrypt comparison, even for unknown users, so response
+    // timing does not reveal whether a username (e.g. "admin") exists.
+    const passwordOk = user ? verifyPassword(user, password) : verifyPassword(DUMMY_USER, password);
+
+    if (!user || !passwordOk) {
+      recordAuthFailure(throttleKeys);
       res.status(401).json({ error: 'Invalid username or password' });
       return;
     }
+
+    clearAuthFailures(throttleKeys);
 
     const token = crypto.randomBytes(32).toString('hex');
     activeSessions.set(token, {
@@ -3429,6 +3634,7 @@ app.post('/api/auth/login', async (req, res) => {
       isAdmin: !!user.isAdmin,
       loginTime: Date.now()
     });
+    pruneSessionsForUser(user.username, MAX_SESSIONS_PER_USER);
     await saveSessions();
 
     res.json({ success: true, token, username: user.username, isAdmin: !!user.isAdmin });
@@ -3490,6 +3696,7 @@ app.get('/api/admin/status', (req, res) => {
       nodeUptime: process.uptime()
     },
     activeUsers: uniqueUsers.size,
+    activeSessions: activeSessions.size,
     activeTorrents: activeTorrents.size
   };
 
@@ -3561,6 +3768,14 @@ app.delete('/api/admin/torrents/:infoHash', (req, res) => {
     return;
   }
 
+  console.log('[AdminAudit]', JSON.stringify({
+    at: new Date().toISOString(),
+    by: adminSession.username,
+    ip: clientIp(req),
+    action: 'purge-torrent',
+    target: infoHash
+  }));
+
   entry.torrent.destroy({ destroyStore: true }, () => {
     activeTorrents.delete(infoHash);
     res.json({ success: true, message: 'Torrent purged successfully' });
@@ -3603,7 +3818,75 @@ app.delete('/api/admin/users/:username', async (req, res) => {
   }
   await saveSessions();
 
+  console.log('[AdminAudit]', JSON.stringify({
+    at: new Date().toISOString(),
+    by: adminSession.username,
+    ip: clientIp(req),
+    action: 'delete-user',
+    target: targetUser
+  }));
+
   res.json({ success: true, message: `User ${targetUser} deleted successfully` });
+});
+
+// List live sessions without exposing the bearer tokens themselves. The client
+// only needs enough detail to recognise devices and to know which one is "this".
+app.get('/api/admin/sessions', (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  const adminSession = authenticateAdmin(req);
+  if (!adminSession) {
+    res.status(403).json({ error: 'Forbidden: Admin access required' });
+    return;
+  }
+
+  const currentToken = getRequestToken(req);
+  const sessions = [];
+  for (const [token, session] of activeSessions.entries()) {
+    sessions.push({
+      username: session.username,
+      isAdmin: !!session.isAdmin,
+      loginTime: session.loginTime,
+      current: token === currentToken
+    });
+  }
+  sessions.sort((a, b) => (b.loginTime || 0) - (a.loginTime || 0));
+  res.json({ total: sessions.length, sessions });
+});
+
+// Revoke sessions. With no query, every session except the caller's is dropped;
+// with ?username=name, only that user's other sessions are dropped.
+app.delete('/api/admin/sessions', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  const adminSession = authenticateAdmin(req);
+  if (!adminSession) {
+    res.status(403).json({ error: 'Forbidden: Admin access required' });
+    return;
+  }
+
+  const currentToken = getRequestToken(req);
+  const targetUsername = typeof req.query.username === 'string'
+    ? req.query.username.trim().toLowerCase()
+    : '';
+
+  let revoked = 0;
+  for (const [token, session] of activeSessions.entries()) {
+    if (token === currentToken) continue;
+    if (targetUsername && session.username.toLowerCase() !== targetUsername) continue;
+    activeSessions.delete(token);
+    revoked++;
+  }
+  await saveSessions();
+
+  console.log('[AdminAudit]', JSON.stringify({
+    at: new Date().toISOString(),
+    by: adminSession.username,
+    ip: clientIp(req),
+    action: 'revoke-sessions',
+    target: targetUsername || 'all-other-sessions',
+    revoked
+  }));
+
+  res.json({ success: true, revoked });
 });
 
 // ─── History Endpoints ────────────────────────────────────────────────────────

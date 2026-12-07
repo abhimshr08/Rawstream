@@ -12,13 +12,15 @@ export default function AdminDashboard({
   open,
   onClose,
   authenticatedFetch,
-  addToast
+  addToast,
+  isOfflineMode = false
 }) {
   const dialogRef = useRef(null);
   const [activeTab, setActiveTab] = useState('status'); // 'status' | 'users' | 'torrents'
   const [statusData, setStatusData] = useState(null);
   const [usersList, setUsersList] = useState([]);
   const [torrentsList, setTorrentsList] = useState([]);
+  const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(false);
   const pollIntervalRef = useRef(null);
 
@@ -82,14 +84,27 @@ export default function AdminDashboard({
       if (res.ok) {
         const data = await res.json();
         setStatusData(data);
+        setLoadError('');
+      } else if (isOfflineMode) {
+        setStatusData(mockGetAdminStatus());
+        setLoadError('');
       } else {
-        const data = mockGetAdminStatus();
-        setStatusData(data);
+        // Never show fabricated system data on a real backend error; that
+        // hides expired-admin sessions and makes the panel look healthy.
+        setStatusData(null);
+        setLoadError('Admin session expired or backend unreachable. Sign in again.');
+        stopPolling();
       }
     } catch (e) {
       console.error('Failed to load admin status:', e);
-      const data = mockGetAdminStatus();
-      setStatusData(data);
+      if (isOfflineMode) {
+        setStatusData(mockGetAdminStatus());
+        setLoadError('');
+      } else {
+        setStatusData(null);
+        setLoadError('Backend unreachable. Check the server and try again.');
+        stopPolling();
+      }
     }
   };
 
@@ -99,14 +114,25 @@ export default function AdminDashboard({
       if (res.ok) {
         const data = await res.json();
         setUsersList(data);
+        setLoadError('');
+      } else if (isOfflineMode) {
+        setUsersList(mockGetAdminUsers());
+        setLoadError('');
       } else {
-        const data = mockGetAdminUsers();
-        setUsersList(data);
+        setUsersList([]);
+        setLoadError('Could not load users. Your admin session may have expired.');
+        addToast?.('Admin session expired. Sign in again.', 'error');
       }
     } catch (e) {
       console.error('Failed to load admin users:', e);
-      const data = mockGetAdminUsers();
-      setUsersList(data);
+      if (isOfflineMode) {
+        setUsersList(mockGetAdminUsers());
+        setLoadError('');
+      } else {
+        setUsersList([]);
+        setLoadError('Backend unreachable. Check the server and try again.');
+        addToast?.('Could not reach the admin API.', 'error');
+      }
     }
   };
 
@@ -116,14 +142,25 @@ export default function AdminDashboard({
       if (res.ok) {
         const data = await res.json();
         setTorrentsList(data);
+        setLoadError('');
+      } else if (isOfflineMode) {
+        setTorrentsList(mockGetAdminTorrents());
+        setLoadError('');
       } else {
-        const data = mockGetAdminTorrents();
-        setTorrentsList(data);
+        setTorrentsList([]);
+        setLoadError('Could not load torrents. Your admin session may have expired.');
+        addToast?.('Admin session expired. Sign in again.', 'error');
       }
     } catch (e) {
       console.error('Failed to load admin torrents:', e);
-      const data = mockGetAdminTorrents();
-      setTorrentsList(data);
+      if (isOfflineMode) {
+        setTorrentsList(mockGetAdminTorrents());
+        setLoadError('');
+      } else {
+        setTorrentsList([]);
+        setLoadError('Backend unreachable. Check the server and try again.');
+        addToast?.('Could not reach the admin API.', 'error');
+      }
     }
   };
 
@@ -136,10 +173,13 @@ export default function AdminDashboard({
         if (res.ok) {
           addToast(`User ${username} deleted`, 'success');
           fetchUsers();
-        } else {
+        } else if (isOfflineMode) {
           mockDeleteUser(username);
           addToast(`User ${username} deleted`, 'success');
           fetchUsers();
+        } else {
+          const data = await res.json().catch(() => ({}));
+          addToast(data.error || 'Failed to delete user', 'error');
         }
       } catch (err) {
         addToast('Failed to delete user', 'error');
@@ -156,14 +196,33 @@ export default function AdminDashboard({
         if (res.ok) {
           addToast('Torrent cache purged successfully', 'success');
           fetchTorrents();
-        } else {
+        } else if (isOfflineMode) {
           mockPurgeTorrent(infoHash);
           addToast('Torrent cache purged successfully', 'success');
           fetchTorrents();
+        } else {
+          const data = await res.json().catch(() => ({}));
+          addToast(data.error || 'Failed to purge torrent', 'error');
         }
       } catch (err) {
         addToast('Failed to purge torrent', 'error');
       }
+    }
+  };
+
+  const handleRevokeOtherSessions = async () => {
+    if (!window.confirm('Sign out every other device and browser session? This keeps the current session.') ) return;
+    try {
+      const res = await authenticatedFetch('/api/admin/sessions', { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        addToast(`Signed out ${data.revoked ?? 0} other session(s)`, 'success');
+        fetchStatus();
+      } else {
+        addToast(data.error || 'Could not revoke sessions', 'error');
+      }
+    } catch (err) {
+      addToast('Could not reach the admin API', 'error');
     }
   };
 
@@ -240,13 +299,35 @@ export default function AdminDashboard({
 
       <div className="dialog-body admin-dialog-body">
         {/* Tab 1: Status Details */}
+        {activeTab === 'status' && loadError && (
+          <div className="admin-alert" role="alert">
+            <ShieldAlert size={16} />
+            <span>{loadError}</span>
+          </div>
+        )}
         {activeTab === 'status' && statusData && (
           <div className="admin-tab-content active">
+            <div className="admin-session-bar">
+              <div>
+                <strong>{statusData.activeSessions ?? statusData.activeUsers ?? 0}</strong>
+                {' '}live session{(statusData.activeSessions ?? 0) === 1 ? '' : 's'}
+                <span className="admin-session-hint">Admin sessions expire after 7 days. Revoke old devices when in doubt.</span>
+              </div>
+              <button
+                type="button"
+                className="admin-action-btn"
+                onClick={handleRevokeOtherSessions}
+              >
+                Sign out other sessions
+              </button>
+            </div>
             <div className="performance-grid">
               <div className="metric-card">
                 <span className="metric-title">Active Users</span>
                 <span className="metric-value">{statusData.activeUsers}</span>
-                <span className="metric-sub">Connected sessions</span>
+                <span className="metric-sub">
+                  {statusData.activeUsers === 1 ? '1 unique account' : `${statusData.activeUsers} unique accounts`}
+                </span>
               </div>
               <div className="metric-card">
                 <span className="metric-title">Active Torrents</span>
@@ -277,7 +358,7 @@ export default function AdminDashboard({
                 <div>Host Uptime: <span>{formatUptime(statusData.system.uptime)}</span></div>
               </div>
               <div className="stats-meter-container" style={{ marginTop: '12px' }}>
-                <div className="stats-meter-fill" style={{ width: `${ramPercent}%`, background: 'linear-gradient(90deg, #10b981, #06b6d4)' }} />
+                <div className="stats-meter-fill" style={{ width: `${ramPercent}%`, background: 'linear-gradient(90deg, var(--ok), #2f5d7c)' }} />
               </div>
             </div>
           </div>
@@ -311,7 +392,7 @@ export default function AdminDashboard({
 
                       return (
                         <tr key={u.username}>
-                          <td style={{ fontWeight: 500, color: '#1a1a1a' }}>{u.username}</td>
+                          <td style={{ fontWeight: 500, color: 'var(--ink)' }}>{u.username}</td>
                           <td>
                             {u.isAdmin ? (
                               <span style={{ color: 'var(--accent-secondary)', fontWeight: 600 }}>Admin</span>
@@ -382,7 +463,7 @@ export default function AdminDashboard({
                           <td 
                             style={{ 
                               fontWeight: 500, 
-                              color: '#1a1a1a', 
+                              color: 'var(--ink)', 
                               maxWidth: '220px', 
                               overflow: 'hidden', 
                               textOverflow: 'ellipsis', 

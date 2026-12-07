@@ -134,6 +134,44 @@ Verify with `GET /api/health`: `"storage":"supabase"` and `"durable":true` mean
 accounts will survive backend restarts. `SUPABASE_DB_URL` is accepted as an
 alias for `DATABASE_URL`.
 
+### Admin access and security
+
+The admin account is **environment-driven**. There is no hidden default in
+production, and the stored password is overwritten from the environment on every
+boot.
+
+1.  In **Render → rawstream-backend → Environment**, set:
+    ```env
+    ADMIN_USERNAME=admin
+    ADMIN_PASSWORD=<at least 12 mixed characters>
+    ```
+2.  Save and redeploy. On boot the log prints
+    `[AdminSync] Admin user "admin" synchronized successfully.`
+3.  Open the frontend, **Sign In** with that exact username and password.
+    The header then shows **Admin** (control center) and **Debug** (live console).
+
+If `ADMIN_PASSWORD` is missing or still `admin` in production, RawStream locks
+the account with a random password and logs
+`admin login is DISABLED until you set a strong ADMIN_PASSWORD.` That is the
+usual reason an admin sign-in “doesn’t work” on Render.
+
+Security behaviour:
+
+* Passwords use `scrypt` with a per-user salt; old SHA-256 hashes are upgraded
+  on the next successful sign-in.
+* Sign-in is throttled per IP (5 failures / 15 min) and per username
+  (20 failures / 15 min), so guessing `ADMIN_PASSWORD` over HTTP is impractical.
+* The admin panel can **sign out other sessions**; each account keeps at most
+  10 live tokens, and admin tokens expire after 7 days.
+* Rotating `ADMIN_PASSWORD` in the environment and redeploying revokes every
+  existing admin token.
+* Admin deletes and session revocations are written to the backend log as
+  `[AdminAudit]` entries.
+
+Local development (no `NODE_ENV=production`/Render/Railway) falls back to
+`admin` / `admin`. Never expose a local instance to the internet with that
+default.
+
 ### Running Locally
 *   **Development Server (Vite + Dev Middleware):**
     ```bash

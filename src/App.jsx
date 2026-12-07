@@ -1593,6 +1593,7 @@ export default function App() {
         onClose={() => setShowAdmin(false)}
         authenticatedFetch={authenticatedFetch}
         addToast={addToast}
+        isOfflineMode={isOfflineMode || !!session.token?.startsWith('mock-token-')}
       />
 
       {/* Admin Live debugger panel */}

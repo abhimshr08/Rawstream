@@ -791,8 +791,85 @@ p { margin: 0 0 1rem; }
 .metric-card { background: var(--paper) !important; border: 1px solid var(--line) !important; border-radius: var(--radius) !important; }
 .metric-value { font-family: var(--serif); font-size: 1.9rem; color: var(--ink) !important; }
 .metric-title, .metric-sub { color: var(--muted) !important; }
-.admin-action-btn { background: var(--surface) !important; border: 1px solid var(--line) !important; color: var(--ink) !important; border-radius: 999px !important; }
+.admin-action-btn { background: var(--surface) !important; border: 1px solid var(--line) !important; color: var(--ink) !important; border-radius: 999px !important; padding: 0.4rem 0.85rem; font-size: 0.78rem; cursor: pointer; }
 .admin-action-btn:hover { background: var(--accent-soft) !important; }
+
+.admin-alert {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  padding: 0.7rem 0.85rem;
+  font-size: 0.85rem;
+  margin-bottom: 1rem;
+}
+.admin-session-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+}
+.admin-session-bar strong { color: var(--ink); font-size: 1.05rem; }
+.admin-session-hint { display: block; color: var(--muted); font-size: 0.74rem; margin-top: 0.15rem; }
+
+/* ---------- Admin debug console ----------
+   Light "paper" console instead of green-on-black: readable contrast,
+   one accent stripe per line, severity only where it matters. */
+.debug-console {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  line-height: 1.55;
+  color: var(--ink-soft);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 0.7rem 0.85rem;
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  word-break: break-word;
+  white-space: pre-wrap;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.debug-line {
+  padding: 0.08rem 0 0.08rem 0.6rem;
+  border-left: 2px solid transparent;
+}
+.debug-line.is-ok { border-left-color: var(--ok); color: var(--ink); }
+.debug-line.is-warn { border-left-color: #9a6a14; color: #7a5410; }
+.debug-line.is-error {
+  border-left-color: var(--danger);
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-radius: 0 4px 4px 0;
+}
+.debug-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--sans);
+  font-size: 0.72rem;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.25rem 0.6rem;
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+.debug-tool-btn:hover { color: var(--ink); border-color: var(--line-strong); background: var(--accent-soft); }
 
 /* ---------- Toasts ---------- */
 .toast-container { position: fixed; bottom: 1.75rem; left: 50%; transform: translateX(-50%); z-index: 10000; display: flex; flex-direction: column; gap: 0.5rem; align-items: center; pointer-events: none; }
