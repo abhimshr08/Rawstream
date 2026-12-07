@@ -58,9 +58,12 @@ It utilizes a high-performance backend transcoding proxy powered by **WebTorrent
 
 ## 🎞️ Playback Pipeline & Seeking
 
-Video is delivered as **progressive fragmented MP4**, not HLS. The pipeline is
+Video is delivered as **progressive fragmented MP4** by default; **HLS is
+opt-in** (`?hls=1`, `?hls=0` to force off, `localStorage` key
+`rawstream-hls-mode`, auto-enabled on TV browsers). The pipeline is
 built around the constraints of a free Render instance (0.1 CPU, 512 MB, no
-persistent disk):
+persistent disk); the optional HLS output expects a home/VPS machine with real
+CPU and disk headroom:
 
 *   **Probe-driven transcoding.** `ffprobe` inspects the source first. Browser-friendly files play natively; FFmpeg is only started when the container or codecs are unsupported (HEVC in Chromium, AC-3/E-AC-3/DTS audio, VC-1, MPEG-2, …).
 *   **Remux before re-encode.** Torrent video is stream-copied into fMP4 by default; only genuinely undecodable codecs are re-encoded. Audio is normalised to AAC so audio always plays.
@@ -73,19 +76,32 @@ persistent disk):
 *   **Bounded resources.** Browsers are served at most 32 MB per range response, and FFmpeg throttles itself once it is `TRANSCODE_MAX_AHEAD_BYTES` (default `96 MB`) ahead of the player.
 *   **Self-healing seeks.** A stalled or 404'd torrent stream reloads the player at the same position with a cache-busting `_rs` parameter and re-seeks, instead of leaving playback stuck.
 
-### Why HLS is not used
+### Optional HLS output
 
-HLS was evaluated and deliberately rejected for the current deployment. Its
-segments are independent, which would make any previously transcoded position
-cheap to replay and allow adaptive bitrate switching. But `hls.js` can only
-append a **complete** segment, so the first frame waits for a full segment to be
-downloaded and transcoded — on 0.1 CPU that is slower than progressive fMP4,
-which starts after the first few hundred KB. Per-segment FFmpeg process spawns
-are also expensive at that CPU budget, and segment boundaries would round every
-seek to the start of a segment. The warm transcode cache already provides most
-of the seek-replay benefit without the startup penalty. HLS becomes the better
-choice on an instance with a real CPU allowance, or if adaptive bitrate and
-multi-audio/subtitle renditions become requirements.
+When HLS mode is on, `GET /api/hls/playlist.m3u8` returns a plain VOD playlist
+sized to the probed duration. Segments are generated on demand and cached under
+`scratch/hls_cache`, evicted LRU when `HLS_CACHE_MAX_MB` (default `1500`) is
+exceeded.
+
+*   **Correct timestamps on any source.** Copying streams can only cut on
+    keyframes, so it cannot keep contiguous segment boundaries on sources with
+    irregular keyframes. Segment 0 is stream-copied; every later segment is
+    re-encoded to H.264 + AAC (`libx264 veryfast`, CRF 20) with an exact
+    keyframe at the requested boundary, so consecutive segments neither overlap
+    nor gap in timestamps. No player-side `#EXT-X-DISCONTINUITY` is needed.
+    Trade-off: HLS playback re-encodes; progressive `?hls=0` remains lossless.
+*   **Uniform segment length.** The segment length is derived from the source
+    GOP once per torrent/file and remembered, so playlist refreshes can't shift
+    boundaries. Re-encoded segments match `seg` to within one frame.
+*   **Same slider.** HLS uses native `video.currentTime` seeking; progress-bar
+    seeks request the segments around the target on demand.
+*   **Seek replay.** Segments are independently decodable and cached on disk,
+    so a previously visited position replays without re-generating.
+
+On a machine without real CPU, prefer progressive playback. HLS progressive
+fallback: if HLS fails fatally, the player falls back to progressive fMP4 for
+the rest of the session. Adaptive bitrate and multi-audio/subtitle renditions
+are not implemented.
 
 ---
 
