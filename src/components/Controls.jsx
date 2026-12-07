@@ -184,7 +184,14 @@ export default function Controls({
     const handleTimeUpdate = () => {
       if (isDraggingProgressRef.current) return;
 
-      const useTranscode = needsTranscode || (selectedQuality && selectedQuality !== 'original') || transcodeStartTime > 0 || (video.src && video.src.includes('transcode=true'));
+      // HLS is a full VOD timeline: currentTime/duration are already absolute.
+      // Never layer the progressive-transcode `transcodeStartTime` offset on top.
+      const useTranscode = !isHls && (
+        needsTranscode ||
+        (selectedQuality && selectedQuality !== 'original') ||
+        transcodeStartTime > 0 ||
+        (video.src && video.src.includes('transcode=true'))
+      );
       let displayTime = video.currentTime;
       if (useTranscode) {
         displayTime = transcodeStartTime + video.currentTime;
@@ -203,7 +210,7 @@ export default function Controls({
 
     video.addEventListener('timeupdate', handleTimeUpdate);
     return () => video.removeEventListener('timeupdate', handleTimeUpdate);
-  }, [currentVideo, mediaDuration, needsTranscode, transcodeStartTime, selectedQuality]);
+  }, [currentVideo, mediaDuration, needsTranscode, transcodeStartTime, selectedQuality, isHls]);
 
   // Sync volume state with native video element (e.g. keyboard shortcuts via Player.jsx)
   useEffect(() => {
