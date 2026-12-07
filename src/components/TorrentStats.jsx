@@ -44,6 +44,9 @@ export default function TorrentStats({ stats }) {
         speed={`↓ ${formatBytes(downloadSpeed)}/s · ↑ ${formatBytes(uploadSpeed)}/s`}
         peers={numPeers}
         seeds={numSeeds}
+        pieceMap={stats.pieceMap}
+        piecesDownloaded={stats.piecesDownloaded}
+        pieceCount={stats.pieceCount}
       />
       <div className="stats-grid">
         <div className="stat-item">

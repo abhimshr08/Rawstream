@@ -19,9 +19,14 @@ export default function LiveProgressBar({
   speed,
   peers,
   seeds,
+  pieceMap,           // optional downsampled per-cell fill 0..1
+  piecesDownloaded,   // optional int
+  pieceCount,         // optional int
   className = ''
 }) {
   const pct = clampPct(percent ? Number(progress) : Number(progress) * 100);
+  const cells = Array.isArray(pieceMap) ? pieceMap : null;
+  const clamp01 = (n) => Math.max(0, Math.min(1, Number.isFinite(Number(n)) ? Number(n) : 0));
   const display = valueText ?? `${pct.toFixed(1)}%`;
   const style = color ? { '--lp-fill': color } : undefined;
 
@@ -40,11 +45,22 @@ export default function LiveProgressBar({
         <span className="lp-label">{label}</span>
         {showValue && <span className="lp-value">{display}</span>}
       </div>
-      <div className="lp-track">
-        <div className="lp-fill" style={{ width: `${pct}%` }}>
-          <span className="lp-shine" />
+      {cells && cells.length > 0 ? (
+        <div
+          className="lp-pieces"
+          role="img"
+          aria-label={pieceCount ? `${piecesDownloaded ?? 0} of ${pieceCount} pieces cached` : `${pct.toFixed(1)}% cached`}
+          title={pieceCount ? `${piecesDownloaded ?? 0} of ${pieceCount} pieces cached` : `${pct.toFixed(1)}%`}
+        >
+          {cells.map((fill, i) => <span key={i} style={{ '--fill': clamp01(fill) }} />)}
         </div>
-      </div>
+      ) : (
+        <div className="lp-track">
+          <div className="lp-fill" style={{ width: `${pct}%` }}>
+            <span className="lp-shine" />
+          </div>
+        </div>
+      )}
       {(speed !== undefined || peers !== undefined || seeds !== undefined) && (
         <div className="lp-meta">
           {seeds !== undefined && <span className="lp-chip">Seeds {seeds}</span>}

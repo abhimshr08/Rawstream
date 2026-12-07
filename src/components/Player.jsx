@@ -1027,7 +1027,10 @@ export default function Player({
           numLeechers,
           downloaded,
           uploaded,
-          length
+          length,
+          pieceCount: status.pieceCount || 0,
+          piecesDownloaded: status.piecesDownloaded || 0,
+          pieceMap: Array.isArray(status.pieceMap) ? status.pieceMap : []
         });
       } catch (e) { /* transient poll errors are harmless */ }
     };

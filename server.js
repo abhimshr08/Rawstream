@@ -2584,6 +2584,29 @@ app.get('/api/torrent/status', (req, res) => {
   // 1 Mbps = 1,000,000 bits/s. Speeds are bytes/s; *8 converts to bits/s.
   const bytesPerSecToMbps = (bytesPerSec) => +(bytesPerSec * 8 / 1e6).toFixed(3);
 
+  // Piece map (webtor-style): total pieces, pieces on disk, + downsampled
+  // per-cell fill 0..1 for rendering. `torrent.bitfield.get(i)` = piece i
+  // verified/cached. Downsample to N cells so we never send 1-2k booleans.
+  const pieces = Array.isArray(torrent.pieces) ? torrent.pieces : [];
+  const pieceCount = pieces.length || 0;
+  const bitfield = torrent.bitfield;
+  const hasPiece = (i) => { try { return !!(bitfield && bitfield.get(i)); } catch (e) { return false; } };
+  let piecesDownloaded = 0;
+  for (let i = 0; i < pieceCount; i += 1) if (hasPiece(i)) piecesDownloaded += 1;
+  const PIECE_MAP_CELLS = 48;
+  const pieceMap = [];
+  if (pieceCount > 0) {
+    const cells = Math.max(1, Math.min(PIECE_MAP_CELLS, pieceCount));
+    for (let j = 0; j < cells; j += 1) {
+      const start = Math.floor(j * pieceCount / cells);
+      const end = Math.max(start + 1, Math.floor((j + 1) * pieceCount / cells));
+      let haveCount = 0;
+      let size = 0;
+      for (let i = start; i < end && i < pieceCount; i += 1) { size += 1; if (hasPiece(i)) haveCount += 1; }
+      pieceMap.push(size ? +(haveCount / size).toFixed(3) : 0);
+    }
+  }
+
   res.json({
     name: torrent.name,
     infoHash: torrent.infoHash,
@@ -2599,6 +2622,9 @@ app.get('/api/torrent/status', (req, res) => {
     downloaded: torrent.downloaded,
     uploaded: torrent.uploaded || 0,
     length: torrent.length,
+    pieceCount,
+    piecesDownloaded,
+    pieceMap,
     // Diagnostic: where this process resolved the piece metadata from and how
     // long it took (helps distinguish a cache hit from slow P2P discovery).
     metaSource: torrent._rawstreamMeta?.source || null,
