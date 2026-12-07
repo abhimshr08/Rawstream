@@ -65,7 +65,13 @@ async function seedAdmin() {
     saveUsers(users);
   }
 }
-seedAdmin();
+// `crypto.subtle` only exists in secure contexts. A home server reached over
+// plain http://192.168.x.x is not one, so seeding the offline demo admin would
+// throw an unhandled rejection on every page load. Real backend auth, torrent
+// file parsing, and playback are unaffected; P2P/offline demo need HTTPS.
+seedAdmin().catch((err) => {
+  console.warn('[Offline] Admin seed skipped:', err?.message || err);
+});
 
 // ─── AUTHENTICATION ──────────────────────────────────────────────────────────
 

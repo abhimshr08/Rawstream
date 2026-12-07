@@ -108,6 +108,12 @@ export async function getTorrentInfoFromBuffer(arrayBuffer) {
     throw new Error('Invalid torrent file: missing info dictionary');
   }
 
+  // Web Crypto is only available in secure contexts. Plain http://LAN-IP is
+  // not one, so surface a useful error instead of "undefined.digest".
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('Opening .torrent files needs HTTPS (or localhost). Paste a magnet link instead, or use an HTTPS tunnel.');
+  }
+
   // Compute SHA-1 hash of the raw info dictionary bytes
   const hashBuffer = await crypto.subtle.digest('SHA-1', decoded._infoBuffer);
   const hashArray = Array.from(new Uint8Array(hashBuffer));

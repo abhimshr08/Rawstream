@@ -1,0 +1,12 @@
+# Copy to ~/.cloudflared/config.yml and replace the placeholders.
+# Also works as /etc/cloudflared/config.yml for a boot-time launch daemon.
+tunnel: REPLACE-WITH-TUNNEL-UUID
+credentials-file: /Users/REPLACE-WITH-USER/.cloudflared/REPLACE-WITH-TUNNEL-UUID.json
+
+ingress:
+  - hostname: stream.example.com
+    service: http://localhost:3000
+    originRequest:
+      connectTimeout: 30s
+      tcpKeepAlive: 30s
+  - service: http_status:404

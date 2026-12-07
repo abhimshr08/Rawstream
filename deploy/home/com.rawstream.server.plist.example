@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Optional: keep RawStream running after logout/reboot on macOS.
+
+  1. Replace __USER__ and __REPO__ with absolute paths.
+     Example: /Users/abhishekmishra/Documents/Rawstream
+  2. Add the directory that contains yt-dlp to PATH (run `which yt-dlp`).
+  3. cp this file to ~/Library/LaunchAgents/com.rawstream.server.plist
+  4. launchctl load -w ~/Library/LaunchAgents/com.rawstream.server.plist
+  5. Check logs: tail -f /tmp/rawstream.out.log /tmp/rawstream.err.log
+  Stop: launchctl unload -w ~/Library/LaunchAgents/com.rawstream.server.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.rawstream.server</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__REPO__/deploy/home/start.sh</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__REPO__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>StandardOutPath</key>
+  <string>/tmp/rawstream.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/rawstream.err.log</string>
+</dict>
+</plist>

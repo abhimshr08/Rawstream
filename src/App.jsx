@@ -35,6 +35,52 @@ const isStaticHost = typeof window !== 'undefined' && (
   window.location.hostname.endsWith('.pages.dev')
 );
 
+// Backend URL resolution.
+//
+// A self-hosted backend is normally served from the same origin as this UI, in
+// which case the API is simply `/api`. On a static host (GitHub Pages) the
+// backend lives elsewhere, so allow an explicit override:
+//
+//   https://abhimshr08.github.io/Rawstream/?api=https://stream.example.com
+//   https://abhimshr08.github.io/Rawstream/?api=reset
+//
+// The override is remembered in localStorage for that origin, so a TV only has
+// to be pointed at it once.
+const BACKEND_OVERRIDE_KEY = 'rawstream_backend_url';
+
+function resolveBackendUrl() {
+  const hostname = window.location.hostname;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const apiParam = params.get('api');
+    if (apiParam === 'reset') {
+      window.localStorage.removeItem(BACKEND_OVERRIDE_KEY);
+    } else if (apiParam) {
+      const clean = apiParam.trim().replace(/\/+$/, '');
+      if (/^https?:\/\//i.test(clean)) {
+        window.localStorage.setItem(BACKEND_OVERRIDE_KEY, clean);
+        return clean;
+      }
+    }
+    const stored = window.localStorage.getItem(BACKEND_OVERRIDE_KEY);
+    if (stored) return stored.replace(/\/+$/, '');
+  } catch (e) {
+    /* localStorage can throw in private mode; fall through to defaults */
+  }
+
+  if (isStaticHost) {
+    return 'https://rawstream-backend.onrender.com';
+  }
+
+  // Vite dev server (5173) talks to the Express backend on 3000.
+  if ((hostname === 'localhost' || hostname === '127.0.0.1') && window.location.port !== '3000') {
+    return 'http://localhost:3000';
+  }
+
+  // Same origin (home server, LAN IP, tunnel, Tailscale): use relative /api.
+  return '';
+}
+
 export default function App() {
   // Authentication State
   const [session, setSession] = useState({
@@ -46,20 +92,7 @@ export default function App() {
   const [showAuth, setShowAuth] = useState(!session.token);
 
   // Backend URL Config State (Default dynamic resolution)
-  const [backendUrl] = useState(() => {
-    const hostname = window.location.hostname;
-    
-    if (isStaticHost) {
-      return 'https://rawstream-backend.onrender.com';
-    }
-    
-    // For local dev server running on a different port than Express backend (which defaults to 3000)
-    if ((hostname === 'localhost' || hostname === '127.0.0.1') && window.location.port !== '3000') {
-      return 'http://localhost:3000';
-    }
-    
-    return '';
-  });
+  const [backendUrl] = useState(resolveBackendUrl);
 
   const apiBaseUrl = backendUrl.trim().replace(/\/$/, '');
 

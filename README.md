@@ -186,6 +186,59 @@ default.
     ```
     Open `http://localhost:3000` to stream.
 
+### Run from a home machine (free, no bandwidth cap)
+
+This is the free replacement for a suspended Render backend: the video bytes
+come from your own machine instead of a metered PaaS.
+
+1.  Install the tools (macOS): `brew install node ffmpeg yt-dlp`
+2.  Create the config:
+    ```bash
+    cp deploy/home/env.example .env
+    # edit .env and set a long ADMIN_PASSWORD
+    ```
+3.  Build and start:
+    ```bash
+    npm ci
+    npm run build
+    ./deploy/home/start.sh
+    ```
+4.  **TV / devices on the same Wi-Fi** use the LAN address directly:
+    ```
+    http://<LAN-IP>:3000
+    ```
+    Find it with `ipconfig getifaddr en0` (macOS) or `hostname -I` (Linux).
+    Allow incoming connections for `node` if the OS firewall asks.
+5.  **Remote access** (optional):
+    - Prefer private **[Tailscale](deploy/tailscale/README.md)** — no public
+      exposure, no CDN video restriction, works from your laptop/phone.
+    - A **[Cloudflare Tunnel](deploy/cloudflared/README.md)** also works for the
+      UI, but Cloudflare's free terms restrict proxying video through their CDN.
+      Use the LAN address for TV and treat the tunnel as occasional-access
+      only.
+6.  Keep it running after logout/reboot: copy
+    `deploy/home/com.rawstream.server.plist.example` to
+    `~/Library/LaunchAgents/com.rawstream.server.plist`, replace `__USER__` /
+    `__REPO__`, then `launchctl load -w ...`.
+
+A laptop that sleeps stops serving. For an always-on setup use a desktop/mini
+PC, or prevent sleep while plugged in (`caffeinate -s`). Accounts/history live
+in `data/`; point `DATABASE_URL` at Supabase if you want them to survive a
+machine rebuild.
+
+> **LAN HTTP and browser security:** `http://192.168.x.x` is not a secure
+> context, so browser WebRTC/P2P and client-side `.torrent` parsing are
+> unavailable. That is fine for the TV workflow: use **magnet links** with
+> **Server Stream**, which is the default on TVs. Use HTTPS (tunnel, Tailscale
+> Serve, or a local certificate) if you need P2P or `.torrent` uploads.
+
+**Keeping the GitHub Pages UI?** Point it at the home backend once:
+```
+https://abhimshr08.github.io/Rawstream/?api=https://stream.example.com
+```
+`?api=reset` clears the saved override. When the UI and API are served from the
+same origin (home server, LAN, tunnel), no override is needed.
+
 ---
 
 ## 📂 Configuration & Permissions
