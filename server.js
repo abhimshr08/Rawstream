@@ -238,6 +238,10 @@ async function getTorrentClient() {
         ]
       },
       maxConns: 100,
+      // WebTorrent defaults to choking seeders, which makes some clients
+      // reciprocate by choking us. That stalls mid-file seeks on swarms made
+      // almost entirely of seeders (common for older movies).
+      alwaysChokeSeeders: false,
       tracker: {
         rtcConfig: {
           iceServers: [
@@ -439,8 +443,12 @@ function cleanOldTorrents() {
 
   if (oldestKey) {
     const entry = activeTorrents.get(oldestKey);
-    console.log(`[TorrentManager] Destroying LRU torrent: ${entry.torrent.name || oldestKey}`);
-    entry.torrent.destroy({ destroyStore: true }, () => {
+    console.log(`[TorrentManager] Evicting LRU torrent from memory: ${entry.torrent.name || oldestKey}`);
+    // Evict from memory only. Destroying the store here deleted the downloads
+    // of an earlier torrent whenever a fourth one was opened, so returning to
+    // it started from zero. Keep the pieces on disk; the startup TTL prune is
+    // the only place that reclaims space.
+    entry.torrent.destroy({ destroyStore: false }, () => {
       activeTorrents.delete(oldestKey);
     });
   }
@@ -1215,6 +1223,25 @@ function cleanCacheDir() {
 
 const WEBTORRENT_TEMP_DIR = path.join(os.tmpdir(), 'webtorrent');
 
+// A directory's own mtime only changes when entries are added or removed;
+// writing pieces updates the file mtimes. Check the whole store so a long
+// download that started more than TTL ago is not mistaken for an idle store.
+function storeNewestMtimeMs(target) {
+  let newest = 0;
+  const stack = [target];
+  while (stack.length) {
+    const current = stack.pop();
+    try {
+      const st = fs.statSync(current);
+      if (st.mtimeMs > newest) newest = st.mtimeMs;
+      if (st.isDirectory()) {
+        for (const child of fs.readdirSync(current)) stack.push(path.join(current, child));
+      }
+    } catch (e) { /* ignore individual entries */ }
+  }
+  return newest;
+}
+
 function cleanWebTorrentTempDir() {
   try {
     if (!fs.existsSync(WEBTORRENT_TEMP_DIR)) return;
@@ -1238,7 +1265,7 @@ function cleanWebTorrentTempDir() {
     for (const name of fs.readdirSync(WEBTORRENT_TEMP_DIR)) {
       const target = path.join(WEBTORRENT_TEMP_DIR, name);
       try {
-        if (fs.statSync(target).mtimeMs < cutoff) {
+        if (storeNewestMtimeMs(target) < cutoff) {
           fs.rmSync(target, { recursive: true, force: true });
           removed++;
         } else {
