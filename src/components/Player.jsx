@@ -2368,7 +2368,7 @@ export default function Player({
                 borderRadius: '6px',
                 border: 'none',
                 cursor: 'pointer',
-                color: 'var(--ink)',
+                color: torrentPlayerMode === 'server' ? 'var(--paper)' : 'var(--ink)',
                 background: torrentPlayerMode === 'server' ? 'var(--accent-primary)' : 'var(--paper)',
                 transition: 'all 0.2s',
                 outline: 'none'
@@ -2391,7 +2391,7 @@ export default function Player({
               borderRadius: '6px',
               border: 'none',
               cursor: 'pointer',
-              color: 'var(--ink)',
+              color: torrentPlayerMode === 'p2p' ? 'var(--paper)' : 'var(--ink)',
               background: torrentPlayerMode === 'p2p' ? 'var(--accent-primary)' : 'var(--paper)',
               transition: 'all 0.2s',
               outline: 'none'
