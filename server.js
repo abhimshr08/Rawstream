@@ -2973,6 +2973,55 @@ app.get('/api/torrent/stream', async (req, res) => {
     const indexNeededToStart = ['.mp4', '.mov'].includes(fileExt);
     const endPieceMissing = !(torrent.bitfield && torrent.bitfield.get(fileEndPiece));
 
+    // ── Faststart detection for MP4/MOV ───────────────────────────────────────
+    // If the file is MP4/MOV and we're at the start (bytes=0-), check if moov is at the end.
+    // If so, redirect to transcoding which will remux with faststart. This is the only
+    // reliable way to play non-faststart MP4s in browsers without making the browser
+    // download the entire file first.
+    let moovEndPiece = null;
+    const isMp4OrMov = ['.mp4', '.mov'].includes(fileExt);
+    const isInitialRequest = !rangeHeader || (rangeHeader.startsWith('bytes=0') && !explicitEnd);
+
+    if (isMp4OrMov && isInitialRequest && start === 0) {
+      // Check if moov layout is already cached on the torrent
+      if (torrent._rsMp4Layout) {
+        const layout = torrent._rsMp4Layout;
+        if (!layout.faststart && layout.moovOffset != null && layout.moovOffset > 64 * 1024) {
+          // moov is at the end — calculate which piece it falls in
+          moovEndPiece = Math.max(0, Math.min(fileEndPiece, Math.floor((fileOffset + layout.moovOffset) / pieceLength)));
+          console.log(`[TorrentStream] Cached MP4 layout: moov at byte ${layout.moovOffset}, piece ${moovEndPiece}`);
+        }
+      } else {
+        // No cached layout — read first 64KB synchronously to find moov
+        console.log('[TorrentStream] No cached MP4 layout — reading header to check for faststart...');
+        const headerBuf = await new Promise((resolve) => {
+          readTorrentRange(torrent, fileOffset, 64 * 1024, resolve);
+        });
+        if (headerBuf) {
+          const layout = parseMp4Layout(headerBuf);
+          if (layout) {
+            torrent._rsMp4Layout = layout; // cache for subsequent requests
+            if (!layout.faststart && layout.moovOffset != null && layout.moovOffset > 64 * 1024) {
+              moovEndPiece = Math.max(0, Math.min(fileEndPiece, Math.floor((fileOffset + layout.moovOffset) / pieceLength)));
+              console.log(`[TorrentStream] MP4 layout detected: moov at byte ${layout.moovOffset}, piece ${moovEndPiece} (NOT faststart)`);
+            } else if (layout.faststart) {
+              console.log('[TorrentStream] MP4 is faststart (moov at front)');
+            }
+          }
+        }
+      }
+    }
+
+    // If MP4 has moov at end and this is the initial request, redirect to transcoding
+    // which will remux with faststart. This is the only reliable way to play non-faststart
+    // MP4s in browsers without making the browser download the entire file first.
+    if (moovEndPiece != null && start === 0) {
+      console.log('[TorrentStream] Non-faststart MP4 detected — redirecting to transcode for faststart remux');
+      const transcodeUrl = `/api/stream?url=${encodeURIComponent(`/api/torrent/stream?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${encodeURIComponent(idx)}`)}&transcode=true`;
+      res.redirect(302, transcodeUrl);
+      return;
+    }
+
     // Only FFmpeg needs the full-range guard: its FileIterator selects the whole
     // remaining file. Browsers are already bounded to a 32MB chunk, so the
     // iterator's own selection is exactly the right size and must be kept — it
