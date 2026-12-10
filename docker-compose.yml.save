@@ -1,0 +1,45 @@
+version: '3.8'
+services:
+  rawstream:
+    build: .
+    container_name: rawstream
+    ports:
+      - "3000:3000"
+    volumes:
+      - rawstream_data:/data
+      - rawstream_scratch:/app/scratch
+    environment:
+      - PORT=3000
+      - NODE_ENV=production
+      - TORRENT_STORE_TTL_HOURS=168
+      - MAX_ACTIVE_TRANSCODES=3
+      - HLS_CACHE_MAX_MB=1500
+      - FRONTEND_URL=https://abhimshr08.github.io
+      # Supabase/PostgreSQL for persistent sessions/history (REQUIRED for login to work)
+      # Get from Supabase Dashboard → Settings → Database → Connection String → Transaction Pooler
+      # Format: postgresql://postgres:[PASSWORD]@db.[PROJECT-REF].supabase.co:6543/postgres
+      - DATABASE_URL=postgresql://postgres.dnzevnmdsouxzaqjqvik:REDACTED_DB_PASSWORD@aws-1-ap-southeast-2.pooler.supabase.com:6543/postgres
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Optional: PostgreSQL for persistent data across container restarts
+  # db:
+  #   image: postgres:16-alpine
+  #   container_name: rawstream-db
+  #   environment:
+  #     - POSTGRES_DB=rawstream
+  #     - POSTGRES_USER=rawstream
+  #     - POSTGRES_PASSWORD=changeme
+  #   volumes:
+  #     - postgres_data:/var/lib/postgresql/data
+  #   restart: unless-stopped
+
+volumes:
+  rawstream_data:
+  rawstream_scratch:
+  # postgres_data:
