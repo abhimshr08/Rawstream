@@ -1,0 +1,26 @@
+# com.rawstream.tunnel-monitor.service
+# For Linux (Oracle Cloud, Hetzner, any VPS)
+# Install: sudo cp com.rawstream.tunnel-monitor.service /etc/systemd/system/
+# Enable:  sudo systemctl daemon-reload && sudo systemctl enable --now com.rawstream.tunnel-monitor
+
+[Unit]
+Description=Rawstream Auto-Tunnel Monitor
+After=network.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/Rawstream
+ExecStart=/home/ubuntu/Rawstream/auto-tunnel.sh
+StandardOutput=journal
+StandardError=journal
+
+# Security
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/ubuntu/Rawstream
+
+[Install]
+WantedBy=multi-user.target

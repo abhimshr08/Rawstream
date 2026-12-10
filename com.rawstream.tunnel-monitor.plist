@@ -9,7 +9,7 @@
         <string>/Users/abhishekmishra/Rawstream/auto-tunnel.sh</string>
     </array>
     <key>StartInterval</key>
-    <integer>1800</integer>
+    <integer>7200</integer>
     <key>RunAtLoad</key>
     <true/>
     <key>StandardOutPath</key>
