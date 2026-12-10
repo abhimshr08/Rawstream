@@ -15,10 +15,11 @@ services:
       - TORRENT_STORE_TTL_HOURS=168
       - MAX_ACTIVE_TRANSCODES=3
       - HLS_CACHE_MAX_MB=1500
-      # Optional: PostgreSQL for persistent sessions/history
-      # - DATABASE_URL=postgresql://user:pass@db:5432/rawstream
-      # Optional: Your frontend URL for CORS
-      # - FRONTEND_URL=https://your-frontend.pages.dev
+      - FRONTEND_URL=https://abhimshr08.github.io
+      # Supabase/PostgreSQL for persistent sessions/history (REQUIRED for login to work)
+      # Get from Supabase Dashboard → Settings → Database → Connection String → Transaction Pooler
+      # Format: postgresql://postgres:[PASSWORD]@db.[PROJECT-REF].supabase.co:6543/postgres
+      - DATABASE_URL=postgresql://postgres:YOUR_SUPABASE_PASSWORD@db.YOUR_PROJECT_REF.supabase.co:6543/postgres
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
