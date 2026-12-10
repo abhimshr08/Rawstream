@@ -69,7 +69,7 @@ function resolveBackendUrl() {
   }
 
   if (isStaticHost) {
-    return 'https://rawstream-backend.onrender.com';
+    return 'https://hart-slowly-window-directors.trycloudflare.com';
   }
 
   // Vite dev server (5173) talks to the Express backend on 3000.
