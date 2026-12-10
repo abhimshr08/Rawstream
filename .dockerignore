@@ -1,5 +1,54 @@
+# Dependencies
 node_modules
+
+# Build output
 dist
+build
+
+# Git
 .git
-*.log
+.gitignore
+
+# Environment & secrets
 .env*
+*.pem
+*.key
+*.crt
+
+# IDE
+.vscode
+.idea
+*.swp
+*.swo
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Test files
+playwright_*.js
+headless_smoke.*
+dom.html
+index.html
+test_player.js
+inspect_pieces.js
+
+# Backup & scratch
+backup_gold
+scratch
+data/*.json
+cookies.txt
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+Dockerfile*
+docker-compose*
+.dockerignore
+
+# Docs
+README.md

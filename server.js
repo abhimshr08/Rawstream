@@ -1292,7 +1292,9 @@ app.set('trust proxy', 1);
 const CORS_ORIGINS = new Set([
   'https://abhimshr08.github.io',
   ...(process.env.FRONTEND_ORIGINS || '').split(',').map(o => o.trim()).filter(Boolean),
-  ...(process.env.RENDER_EXTERNAL_HOSTNAME ? [`https://${process.env.RENDER_EXTERNAL_HOSTNAME}`] : [])
+  ...(process.env.RENDER_EXTERNAL_HOSTNAME ? [`https://${process.env.RENDER_EXTERNAL_HOSTNAME}`] : []),
+  // Self-hosted: allow the frontend origin if set
+  ...(process.env.FRONTEND_URL ? [process.env.FRONTEND_URL.replace(/\/$/, '')] : [])
 ]);
 
 function isAllowedOrigin(origin) {
@@ -1331,6 +1333,17 @@ app.use((req, res, next) => {
     return res.sendStatus(204);
   }
   next();
+});
+
+// ─── Health Check ──────────────────────────────────────────────────────────────
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+    uptime: process.uptime(),
+    memory: process.memoryUsage(),
+    version: '1.0.0'
+  });
 });
 
 // ─── Media URL validation ──────────────────────────────────────────────────────
