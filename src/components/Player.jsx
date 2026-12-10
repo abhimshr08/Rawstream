@@ -2648,6 +2648,7 @@ export default function Player({
           id="video-element"
           preload="auto"
           playsInline
+          crossOrigin="use-credentials"
           referrerPolicy="no-referrer"
           style={{ ...getVideoStyles(), cursor: 'pointer' }}
           onPlay={handlePlay}
