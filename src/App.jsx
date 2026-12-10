@@ -96,6 +96,15 @@ export default function App() {
 
   const apiBaseUrl = backendUrl.trim().replace(/\/$/, '');
 
+  // Helper to add ngrok browser warning bypass header for ngrok tunnels
+  const fetchWithNgrok = (url, options = {}) => {
+    const headers = new Headers(options.headers || {});
+    if (url.includes('.ngrok-free.dev') || url.includes('.ngrok.io')) {
+      headers.set('ngrok-skip-browser-warning', 'true');
+    }
+    return fetch(url, { ...options, headers });
+  };
+
   const [isOfflineMode, setIsOfflineMode] = useState(() => {
     const stored = localStorage.getItem('rawstream_offline_mode');
     if (stored !== null) return stored === 'true';
@@ -112,7 +121,7 @@ export default function App() {
     const pingBackend = async () => {
       setBackendReachable(null);
       try {
-        const res = await fetch(`${apiBaseUrl}/api/config`);
+        const res = await fetchWithNgrok(`${apiBaseUrl}/api/config`);
         const contentType = res.headers.get('content-type');
         if (res.ok && contentType && contentType.includes('application/json')) {
           const config = await res.json();
@@ -193,7 +202,7 @@ export default function App() {
   useEffect(() => {
     if (!currentVideo || isOfflineMode || !apiBaseUrl) return;
     const keepAlive = () => {
-      fetch(`${apiBaseUrl}/api/config`, { method: 'GET' }).catch(() => {/* silent */});
+      fetchWithNgrok(`${apiBaseUrl}/api/config`, { method: 'GET' }).catch(() => {/* silent */});
     };
     const id = setInterval(keepAlive, 30000); // 30 seconds
     return () => clearInterval(id);
@@ -292,7 +301,7 @@ export default function App() {
   const handleClearSession = (skipBackendLogout = false, clearVideo = true) => {
     if (session.token && !skipBackendLogout && !session.token.startsWith('mock-token-')) {
       const headers = { 'Authorization': `Bearer ${session.token}` };
-      fetch(`${apiBaseUrl}/api/auth/logout`, { method: 'POST', headers }).catch(err => console.error('Logout error:', err));
+      fetchWithNgrok(`${apiBaseUrl}/api/auth/logout`, { method: 'POST', headers }).catch(err => console.error('Logout error:', err));
     }
     sessionRef.current = { username: null, token: null, isAdmin: false };
     clearUserScopedState(clearVideo);
@@ -382,7 +391,7 @@ export default function App() {
     }
 
     try {
-      const res = await fetch(`${apiBaseUrl}/api/history`, {
+      const res = await fetchWithNgrok(`${apiBaseUrl}/api/history`, {
         headers: { Authorization: `Bearer ${targetSession.token}` }
       });
       if (!isActiveSession(targetSession)) return;
@@ -415,7 +424,7 @@ export default function App() {
       const current = sessionRef.current;
       if (current?.token && !current.token.startsWith('mock-token-')) {
         try {
-          const res = await fetch(`${apiBaseUrl}/api/auth/me`, {
+          const res = await fetchWithNgrok(`${apiBaseUrl}/api/auth/me`, {
             headers: { Authorization: `Bearer ${current.token}` }
           });
           if (res.status === 401) {
@@ -804,7 +813,7 @@ export default function App() {
       let ac = '';
 
       try {
-        const probeRes = await fetch(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(streamUrl)}`);
+        const probeRes = await fetchWithNgrok(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(streamUrl)}`);
         if (probeRes.ok) {
           const meta = await probeRes.json();
           logDebug(`[Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
@@ -920,7 +929,7 @@ export default function App() {
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const response = await fetch(`${apiBaseUrl}/api/torrent/info?torrentUrl=${encodeURIComponent(magnetUri)}`, {
+      const response = await fetchWithNgrok(`${apiBaseUrl}/api/torrent/info?torrentUrl=${encodeURIComponent(magnetUri)}`, {
         signal: controller.signal
       });
 
@@ -1030,7 +1039,7 @@ export default function App() {
         // Run probe in the background
         logDebug(`[Torrent Probe] Initiating background probe for index ${initialFileIndex}...`);
         const probeUrl = buildTorrentProbeUrl(initialInfo.infoHash, initialFileIndex);
-        fetch(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(probeUrl)}`)
+        fetchWithNgrok(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(probeUrl)}`)
           .then(res => {
             if (res.ok) return res.json();
             throw new Error(`HTTP ${res.status}`);
@@ -1095,7 +1104,7 @@ export default function App() {
               // Probe in the background so native sources stay direct-play and
               // only genuinely unsupported codecs switch to server transcoding.
               const magnetProbeUrl = buildTorrentProbeUrl(mergedInfo.infoHash, targetIndex);
-              fetch(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(magnetProbeUrl)}`)
+              fetchWithNgrok(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(magnetProbeUrl)}`)
                 .then(res => { if (res.ok) return res.json(); throw new Error(`HTTP ${res.status}`); })
                 .then(meta => {
                   logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
@@ -1191,7 +1200,7 @@ export default function App() {
     // Perform probe asynchronously in the background
     logDebug(`[Torrent File Probe] Initiating background probe for index ${file.index}...`);
     const probeUrl = buildTorrentProbeUrl(info.infoHash, file.index);
-    fetch(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(probeUrl)}`)
+    fetchWithNgrok(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(probeUrl)}`)
       .then(res => {
         if (res.ok) return res.json();
         throw new Error(`HTTP ${res.status}`);
