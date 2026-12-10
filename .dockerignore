@@ -31,7 +31,6 @@ yarn-error.log*
 playwright_*.js
 headless_smoke.*
 dom.html
-index.html
 test_player.js
 inspect_pieces.js
 
