@@ -1294,12 +1294,23 @@ const CORS_ORIGINS = new Set([
   ...(process.env.FRONTEND_ORIGINS || '').split(',').map(o => o.trim()).filter(Boolean),
   ...(process.env.RENDER_EXTERNAL_HOSTNAME ? [`https://${process.env.RENDER_EXTERNAL_HOSTNAME}`] : []),
   // Self-hosted: allow the frontend origin if set
-  ...(process.env.FRONTEND_URL ? [process.env.FRONTEND_URL.replace(/\/$/, '')] : [])
+  ...(process.env.FRONTEND_URL ? [process.env.FRONTEND_URL.replace(/\/$/, '')] : []),
+  // ngrok free tier tunnels (ephemeral subdomains)
+  'https://*.ngrok-free.dev',
+  'https://*.ngrok.io'
 ]);
 
 function isAllowedOrigin(origin) {
   if (!origin) return false;
   if (CORS_ORIGINS.has(origin)) return true;
+  // Wildcard subdomain matching for ngrok tunnels
+  for (const allowed of CORS_ORIGINS) {
+    if (allowed.includes('*')) {
+      const pattern = allowed.replace(/\*/g, '([^.]+)');
+      const regex = new RegExp(`^${pattern}$`);
+      if (regex.test(origin)) return true;
+    }
+  }
   try {
     const u = new URL(origin);
     // Local development: Vite (5173) and the bundled server (3000).
