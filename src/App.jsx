@@ -69,7 +69,7 @@ function resolveBackendUrl() {
   }
 
   if (isStaticHost) {
-    return 'https://unmeditating-denita-unsearchably.ngrok-free.dev';
+    return 'https://brunette-spiritual-selected-cookie.trycloudflare.com';
   }
 
   // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.
