@@ -82,6 +82,8 @@ async function run() {
 
       // Check for error toasts
       const errorToast = document.querySelector('.toast-item.exit .error, .toast-item[style*="ef4444"]');
+      // Check video error
+      const videoError = v ? v.error ? { code: v.error.code, message: v.error.message } : null : null;
 
       return {
         exists: true,
@@ -91,7 +93,8 @@ async function run() {
         src: v.currentSrc,
         duration: v.duration,
         fileCount,
-        errorToast: errorToast ? errorToast.textContent : null
+        errorToast: errorToast ? errorToast.textContent : null,
+        videoError
       };
     });
 
