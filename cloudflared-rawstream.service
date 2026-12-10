@@ -1,0 +1,26 @@
+# Rawstream Cloudflare Tunnel - systemd service (Linux)
+# Install: sudo cp cloudflared-rawstream.service /etc/systemd/system/
+# Enable:  sudo systemctl daemon-reload && sudo systemctl enable --now cloudflared-rawstream
+
+[Unit]
+Description=Cloudflare Tunnel for Rawstream Backend
+After=network.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User=%i
+ExecStart=/usr/local/bin/cloudflared tunnel run --url http://localhost:3000 rawstream-backend
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/%i/.cloudflared
+
+[Install]
+WantedBy=multi-user.target
