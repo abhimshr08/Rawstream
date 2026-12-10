@@ -202,7 +202,12 @@ async function handleRangeRequest(request, streamInfo, rangeHeader) {
 
   // Not cached - fetch from server
   try {
-    const response = await fetch(request);
+    // Add ngrok browser warning bypass header for ngrok tunnels
+    const headers = new Headers(request.headers);
+    if (request.url.includes('.ngrok-free.dev') || request.url.includes('.ngrok.io')) {
+      headers.set('ngrok-skip-browser-warning', 'true');
+    }
+    const response = await fetch(request, { headers });
 
     // Only cache successful 206 Partial Content responses
     if (response.status === 206) {
