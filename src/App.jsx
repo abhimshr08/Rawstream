@@ -69,12 +69,12 @@ function resolveBackendUrl() {
   }
 
   if (isStaticHost) {
-    return 'https://hart-slowly-window-directors.trycloudflare.com';
+    return 'https://signature-cap-marijuana-jewellery.trycloudflare.com';
   }
 
-  // Vite dev server (5173) talks to the Express backend on 3000.
+  // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.
   if ((hostname === 'localhost' || hostname === '127.0.0.1') && window.location.port !== '3000') {
-    return 'http://localhost:3000';
+    return '';
   }
 
   // Same origin (home server, LAN IP, tunnel, Tailscale): use relative /api.
