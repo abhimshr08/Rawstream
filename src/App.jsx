@@ -922,7 +922,9 @@ export default function App() {
   };
 
   const buildTorrentProbeUrl = (infoHash, fileIndex = 0) => {
-    return `${apiBaseUrl}/api/torrent/stream?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${encodeURIComponent(fileIndex)}`;
+    // Use relative URL for probe - the backend resolves it against itself.
+    // Absolute URLs fail CORS/media-host validation on the server.
+    return `/api/torrent/stream?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${encodeURIComponent(fileIndex)}`;
   };
 
   const fetchTorrentInfo = async (magnetUri, timeoutMs = 40000) => {
