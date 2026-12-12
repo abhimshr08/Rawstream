@@ -9,6 +9,45 @@ const convertSrtToVtt = (srtText) => {
   return vtt;
 };
 
+// ─── Fullscreen helpers ───────────────────────────────────────────────────────
+// iPhone Safari exposes neither Element.requestFullscreen nor
+// document.fullscreenElement, and older Android/WebKit builds only expose the
+// prefixed variants. These wrappers normalise all of them, and callers fall
+// back to an in-page "immersive" mode when no native API is available.
+const getNativeFullscreenElement = () =>
+  document.fullscreenElement ||
+  document.webkitFullscreenElement ||
+  document.webkitCurrentFullScreenElement ||
+  document.msFullscreenElement ||
+  null;
+
+const requestNativeFullscreen = (element) => {
+  const fn =
+    element.requestFullscreen ||
+    element.webkitRequestFullscreen ||
+    element.webkitRequestFullScreen ||
+    element.msRequestFullscreen;
+  if (!fn) return Promise.reject(new Error('Fullscreen API unavailable'));
+  try {
+    return Promise.resolve(fn.call(element));
+  } catch (err) {
+    return Promise.reject(err);
+  }
+};
+
+const exitNativeFullscreen = () => {
+  const fn =
+    document.exitFullscreen ||
+    document.webkitExitFullscreen ||
+    document.msExitFullscreen;
+  if (!fn) return Promise.resolve();
+  try {
+    return Promise.resolve(fn.call(document));
+  } catch (err) {
+    return Promise.reject(err);
+  }
+};
+
 const languageMap = {
   'eng': 'English',
   'ara': 'Arabic',
@@ -173,7 +212,13 @@ export default function Player({
   const [showPlaceholder, setShowPlaceholder] = useState(true);
   const [videoError, setVideoError] = useState(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isImmersive, setIsImmersive] = useState(false);
   const [isTheater, setIsTheater] = useState(false);
+  const fullscreenActive = isFullscreen || isImmersive;
+  const isImmersiveRef = useRef(false);
+  const manualImmersiveExitRef = useRef(false);
+  const lastLandscapeRef = useRef(null);
+  useEffect(() => { isImmersiveRef.current = isImmersive; }, [isImmersive]);
   const [useEmbed, setUseEmbed] = useState(false);
   const [webtorrentLoaded, setWebtorrentLoaded] = useState(false);
 
@@ -244,14 +289,27 @@ export default function Player({
   };
 
 
-  // Synchronize native fullscreen changes
+  // Synchronize native fullscreen changes (standard + WebKit/iOS variants)
   useEffect(() => {
     const handleFullscreenChange = () => {
-      setIsFullscreen(!!document.fullscreenElement);
+      const nativeElement = getNativeFullscreenElement();
+      setIsFullscreen(!!nativeElement);
+      // Native fullscreen replaces the immersive fallback.
+      if (nativeElement) {
+        setIsImmersive(false);
+      } else {
+        // Remember that the user left fullscreen so a stray resize does not
+        // immediately throw them back into landscape immersive mode.
+        manualImmersiveExitRef.current = true;
+      }
     };
     document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    document.addEventListener('MSFullscreenChange', handleFullscreenChange);
     return () => {
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+      document.removeEventListener('MSFullscreenChange', handleFullscreenChange);
     };
   }, []);
 
@@ -604,16 +662,37 @@ export default function Player({
 
   // Torrent recovery uses the server stream; no external embed fallback.
 
-  const toggleFullscreen = () => {
+  const toggleFullscreen = async () => {
     const container = playerRef.current;
     if (!container) return;
 
-    if (!document.fullscreenElement) {
-      container.requestFullscreen().catch(() => {
-        addToast('Error enabling fullscreen', 'error');
-      });
-    } else {
-      document.exitFullscreen();
+    // Exit native fullscreen if it is active.
+    if (getNativeFullscreenElement()) {
+      try {
+        await exitNativeFullscreen();
+      } catch (err) {
+        // Nothing else to do; the fullscreenchange handler will sync state.
+      }
+      return;
+    }
+
+    // Exit the in-page immersive fallback.
+    if (isImmersive) {
+      manualImmersiveExitRef.current = true;
+      setIsImmersive(false);
+      return;
+    }
+
+    // Prefer the real Fullscreen API (hides browser chrome on Android/desktop).
+    try {
+      await requestNativeFullscreen(container);
+      // Some browsers resolve the promise without actually entering fullscreen.
+      if (!getNativeFullscreenElement()) throw new Error('Fullscreen did not start');
+    } catch (err) {
+      // iPhone Safari and some embedded webviews have no element fullscreen.
+      // Fill the viewport in-page instead so the button still works.
+      setIsImmersive(true);
+      setShowControls(true);
     }
   };
 
@@ -688,6 +767,13 @@ export default function Player({
         case 'T':
           e.preventDefault();
           if (toggleTheaterRef.current) toggleTheaterRef.current();
+          break;
+        case 'Escape':
+          if (isImmersiveRef.current) {
+            e.preventDefault();
+            manualImmersiveExitRef.current = true;
+            setIsImmersive(false);
+          }
           break;
         default:
           break;
@@ -1748,6 +1834,73 @@ export default function Player({
   // Detect touch device
   const isTouchDevice = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
 
+  // Keep the page from scrolling behind the immersive (in-page fullscreen) view.
+  useEffect(() => {
+    if (!isImmersive) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    const previousOverscroll = document.body.style.overscrollBehavior;
+    document.body.style.overflow = 'hidden';
+    document.body.style.overscrollBehavior = 'none';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.body.style.overscrollBehavior = previousOverscroll;
+    };
+  }, [isImmersive]);
+
+  // Auto-enter immersive mode when a phone is rotated to landscape while a
+  // video is playing. Native fullscreen cannot be requested without a user
+  // gesture, so this is intentionally the in-page implementation; it works on
+  // iPhone Safari, Android and desktop PWAs alike.
+  useEffect(() => {
+    if (!isTouchDevice) return undefined;
+
+    const landscapeQuery = window.matchMedia('(orientation: landscape)');
+    const syncOrientation = () => {
+      const isLandscape = typeof landscapeQuery.matches === 'boolean'
+        ? landscapeQuery.matches
+        : window.innerWidth > window.innerHeight;
+      const orientationChanged = lastLandscapeRef.current !== isLandscape;
+      lastLandscapeRef.current = isLandscape;
+      if (orientationChanged) manualImmersiveExitRef.current = false;
+
+      if (isLandscape) {
+        const video = videoRef.current;
+        const isActivelyPlaying = isPlaying || (video && !video.paused && !video.ended);
+        if (isActivelyPlaying && !showPlaceholder && !manualImmersiveExitRef.current) {
+          setIsImmersive(true);
+          setShowControls(true);
+        }
+      } else if (orientationChanged) {
+        // Rotating back to portrait always leaves fullscreen. Only act on a
+        // real orientation change so a play/pause re-render does not close a
+        // fullscreen the user opened manually in portrait.
+        setIsImmersive(false);
+      }
+    };
+
+    if (landscapeQuery.addEventListener) {
+      landscapeQuery.addEventListener('change', syncOrientation);
+    } else if (landscapeQuery.addListener) {
+      landscapeQuery.addListener(syncOrientation);
+    }
+    window.addEventListener('orientationchange', syncOrientation);
+    window.addEventListener('resize', syncOrientation);
+
+    // Handle the case where the phone is already in landscape when playback
+    // starts, or when this effect re-binds after a play/pause transition.
+    syncOrientation();
+
+    return () => {
+      if (landscapeQuery.removeEventListener) {
+        landscapeQuery.removeEventListener('change', syncOrientation);
+      } else if (landscapeQuery.removeListener) {
+        landscapeQuery.removeListener(syncOrientation);
+      }
+      window.removeEventListener('orientationchange', syncOrientation);
+      window.removeEventListener('resize', syncOrientation);
+    };
+  }, [isTouchDevice, isPlaying, showPlaceholder]);
+
   // Hover reveals controls (mouse only)
   const handleMouseMove = () => {
     setShowControls(true);
@@ -2329,7 +2482,7 @@ export default function Player({
     <section 
       ref={playerRef}
       id="player-container" 
-      className={`player-container glass-panel aspect-ratio-container ${showPlaceholder && !videoError ? 'is-empty' : ''} ${isTheater ? 'theater' : ''}`}
+      className={`player-container glass-panel aspect-ratio-container ${showPlaceholder && !videoError ? 'is-empty' : ''} ${isTheater ? 'theater' : ''} ${isImmersive ? 'immersive' : ''}`}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       onClick={handlePlayerTap}
@@ -2760,7 +2913,7 @@ export default function Player({
           isDraggingProgressRef={isDraggingProgressRef}
           addToast={addToast}
           formatTime={formatTime}
-          isFullscreen={isFullscreen}
+          isFullscreen={fullscreenActive}
           toggleFullscreen={toggleFullscreen}
           isTheater={isTheater}
           toggleTheater={toggleTheater}
