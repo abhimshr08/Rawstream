@@ -1369,7 +1369,8 @@ const ALLOWED_MEDIA_HOSTS = [
   ...STATIC_MEDIA_HOSTS,
   ...(process.env.ALLOWED_MEDIA_HOSTS || '').split(','),
   process.env.RENDER_EXTERNAL_HOSTNAME,
-  process.env.RAILWAY_PUBLIC_DOMAIN
+  process.env.RAILWAY_PUBLIC_DOMAIN,
+  'periodic-comments-heaven-soma.trycloudflare.com'
 ].map(h => (h || '').trim().toLowerCase()).filter(Boolean);
 const LOOPBACK_ALLOWED_PATHS = ['/api/torrent/stream', '/api/gdrive-stream'];
 const FFMPEG_PROTOCOLS = 'http,https,tcp,tls,crypto';
@@ -3023,14 +3024,18 @@ app.get('/api/torrent/stream', async (req, res) => {
       }
     }
 
-    // If MP4 has moov at end and this is the initial request, redirect to transcoding
-    // which will remux with faststart. This is the only reliable way to play non-faststart
-    // MP4s in browsers without making the browser download the entire file first.
+    // If MP4 has moov at end, serve directly instead of redirecting to transcode.
+    // Modern browsers can fetch the moov atom from the end via range requests.
+    // Transcoding on Cloudflare free tier times out (60s limit) for large files.
     if (moovEndPiece != null && start === 0) {
-      console.log('[TorrentStream] Non-faststart MP4 detected — redirecting to transcode for faststart remux');
-      const transcodeUrl = `/api/stream?url=${encodeURIComponent(`/api/torrent/stream?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${encodeURIComponent(idx)}`)}&transcode=true`;
-      res.redirect(302, transcodeUrl);
-      return;
+      console.log('[TorrentStream] Non-faststart MP4 detected — serving directly (browser will fetch moov from end via range requests)');
+      // Select the moov end piece at high priority so browser can fetch it quickly
+      try {
+        torrent.select(moovEndPiece, moovEndPiece, priorityHigh);
+      } catch (err) {
+        console.error('[TorrentStream] Failed to select moov end piece:', err.message);
+      }
+      // Continue to serve the file directly below
     }
 
     // Only FFmpeg needs the full-range guard: its FileIterator selects the whole
