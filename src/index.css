@@ -476,10 +476,12 @@ body.is-fullscreen-active {
   .player-container.immersive .controls-row {
     flex-wrap: wrap;
     gap: 8px;
-    padding: 8px;
-    padding-left: max(8px, env(safe-area-inset-left));
-    padding-right: max(8px, env(safe-area-inset-right));
-    padding-bottom: max(8px, env(safe-area-inset-bottom));
+    padding: 12px;
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+    padding-bottom: max(20px, calc(env(safe-area-inset-bottom) + 16px));
+    justify-content: space-between;
+    align-items: center;
   }
 
   .player-container:fullscreen .controls-group,
@@ -487,6 +489,9 @@ body.is-fullscreen-active {
   .player-container.immersive .controls-group {
     flex: 1 1 auto;
     min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
 
   .player-container:fullscreen .volume-group,
@@ -494,23 +499,28 @@ body.is-fullscreen-active {
   .player-container.immersive .volume-group {
     /* Ensure volume HUD stays inside player container */
     flex: 0 0 auto;
-    max-width: 120px;
+    max-width: 140px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
 
   /* Volume slider in landscape */
   .player-container:fullscreen #volume-slider,
   .player-container:-webkit-full-screen #volume-slider,
   .player-container.immersive #volume-slider {
-    max-width: 100px;
+    max-width: 120px;
+    min-width: 80px;
   }
 
-  /* Progress bar in landscape */
+  /* Progress bar in landscape - above controls row */
   .player-container:fullscreen .progress-container,
   .player-container:-webkit-full-screen .progress-container,
   .player-container.immersive .progress-container {
     flex: 1 1 100%;
     order: -1;
-    margin-bottom: 4px;
+    margin-bottom: 8px;
+    height: 6px;
   }
 
   /* Video fits container with safe-area padding for controls */
@@ -521,6 +531,81 @@ body.is-fullscreen-active {
     height: 100%;
     object-fit: contain;
   }
+
+  /* Fix skip-label: place inside button, not floating */
+  .player-container:fullscreen .skip-label,
+  .player-container:-webkit-full-screen .skip-label,
+  .player-container.immersive .skip-label {
+    position: static;
+    display: inline-block;
+    font-size: 0.65rem;
+    margin-left: 2px;
+    vertical-align: middle;
+  }
+
+  /* Ensure 44px minimum tap targets in fullscreen */
+  .player-container:fullscreen .control-btn,
+  .player-container:-webkit-full-screen .control-btn,
+  .player-container.immersive .control-btn {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Volume HUD inside container, respect safe-area left */
+  .player-container:fullscreen .volume-group,
+  .player-container:-webkit-full-screen .volume-group,
+  .player-container.immersive .volume-group {
+    margin-left: auto;
+    padding-left: max(0px, calc(env(safe-area-inset-left) - 16px));
+  }
+}
+
+/* PWA Install Hint */
+.pwa-install-hint {
+  position: fixed;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: rgba(0, 0, 0, 0.9);
+  color: #f6f5f1;
+  border-radius: 12px;
+  border: 1px solid rgba(246, 245, 241, 0.2);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  font-size: 0.85rem;
+  animation: slideUp 0.3s ease-out;
+}
+.pwa-install-hint button {
+  background: var(--accent-primary);
+  border: none;
+  color: #000;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
+  line-height: 1;
+}
+@keyframes slideUp {
+  from { opacity: 0; transform: translateX(-50%) translateY(20px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+
+/* Use --vh for reliable viewport height on iOS */
+.player-container {
+  height: 100vh;
+  height: calc(var(--vh, 1vh) * 100);
 }
 .player-placeholder {
   position: absolute;

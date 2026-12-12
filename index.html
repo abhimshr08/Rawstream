@@ -6,14 +6,22 @@
   <title>RawStream - Stream Anything, From Anywhere</title>
   <meta name="description" content="Stream large videos directly from Google Drive, OneDrive, or torrents with RawStream — a powerful, no-limits cloud media player.">
   <meta name="referrer" content="no-referrer">
-  <meta name="theme-color" content="#f6f5f1">
+  <meta name="theme-color" content="#000000">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=2" />
-  
+
+  <!-- PWA Manifest -->
+  <link rel="manifest" href="./manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="RawStream">
+  <link rel="apple-touch-icon" href="./icons/icon-192.svg">
+
   <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
-  
+
   <!-- Google Identity Services (for Drive OAuth token) -->
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 
@@ -26,14 +34,26 @@
     // Register the range-cache Service Worker for torrent stream byte caching
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        const swPath = window.location.pathname.endsWith('/') 
-          ? `${window.location.pathname}sw-range-cache.js` 
+        const swPath = window.location.pathname.endsWith('/')
+          ? `${window.location.pathname}sw-range-cache.js`
           : `${window.location.pathname.substring(0, window.location.pathname.lastIndexOf('/') + 1)}sw-range-cache.js`;
         navigator.serviceWorker.register(swPath)
           .then((reg) => console.log('[SW] Range cache registered:', reg.scope))
           .catch((err) => console.warn('[SW] Range cache registration failed:', err));
       });
     }
+
+    // iOS: try to hide URL bar via scrollTo
+    if ('standalone' !== true && /iPhone|iPod/.test(navigator.userAgent)) {
+      setTimeout(() => window.scrollTo(0, 1), 500);
+      window.addEventListener('orientationchange', () => setTimeout(() => window.scrollTo(0, 1), 200));
+    }
+
+    // Set --vh CSS variable for reliable 100dvh fallback
+    const setVh = () => document.documentElement.style.setProperty('--vh', `${window.innerHeight * 0.01}px`);
+    setVh();
+    window.addEventListener('resize', setVh);
+    window.addEventListener('orientationchange', setVh);
   </script>
   <script type="module" src="./src/main.jsx"></script>
 </body>
