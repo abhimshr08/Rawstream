@@ -664,6 +664,7 @@ export default function Player({
 
   const toggleFullscreen = async () => {
     const container = playerRef.current;
+    const video = videoRef.current;
     if (!container) return;
 
     // Exit native fullscreen if it is active.
@@ -683,9 +684,14 @@ export default function Player({
       return;
     }
 
+    // On iOS/touch devices, prefer requesting fullscreen on the <video> element
+    // (Chrome/Safari iOS WebKit requires this). On desktop/Android, container works.
+    const isTouch = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
+    const target = isTouch && video ? video : container;
+
     // Prefer the real Fullscreen API (hides browser chrome on Android/desktop).
     try {
-      await requestNativeFullscreen(container);
+      await requestNativeFullscreen(target);
       // Some browsers resolve the promise without actually entering fullscreen.
       if (!getNativeFullscreenElement()) throw new Error('Fullscreen did not start');
     } catch (err) {
