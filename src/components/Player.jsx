@@ -1836,6 +1836,19 @@ export default function Player({
   // Detect touch device
   const isTouchDevice = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
 
+  // iOS: detect standalone (PWA) mode
+  const isIOS = typeof navigator !== 'undefined' && /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const isStandalone = typeof navigator !== 'undefined' && navigator.standalone === true;
+  const [showPWAHint, setShowPWAHint] = useState(false);
+
+  // Show "Add to Home Screen" hint on iOS when not in standalone mode
+  useEffect(() => {
+    if (isIOS && !isStandalone && !localStorage.getItem('pwa-hint-dismissed')) {
+      const timer = setTimeout(() => setShowPWAHint(true), 5000);
+      return () => clearTimeout(timer);
+    }
+  }, [isIOS, isStandalone]);
+
   // Keep the page from scrolling behind the immersive (in-page fullscreen) view.
   // Also add a class to <html> for CSS :has() fallback and safe-area handling.
   useEffect(() => {
@@ -2486,14 +2499,23 @@ export default function Player({
   }, [isBuffering, showPlaceholder, isAudioOnly]);
 
   return (
-    <section 
-      ref={playerRef}
-      id="player-container" 
-      className={`player-container glass-panel aspect-ratio-container ${showPlaceholder && !videoError ? 'is-empty' : ''} ${isTheater ? 'theater' : ''} ${isImmersive ? 'immersive' : ''}`}
-      onMouseMove={handleMouseMove}
-      onMouseLeave={handleMouseLeave}
-      onClick={handlePlayerTap}
-    >
+    <>
+      {/* PWA Install Hint for iOS */}
+      {showPWAHint && isIOS && !isStandalone && (
+        <div className="pwa-install-hint" onClick={() => { localStorage.setItem('pwa-hint-dismissed', 'true'); setShowPWAHint(false); }}>
+          <span>💡 Add to Home Screen for true fullscreen (hides URL bar)</span>
+          <button onClick={(e) => { e.stopPropagation(); localStorage.setItem('pwa-hint-dismissed', 'true'); setShowPWAHint(false); }}>✕</button>
+        </div>
+      )}
+
+      <section
+        ref={playerRef}
+        id="player-container"
+        className={`player-container glass-panel aspect-ratio-container ${showPlaceholder && !videoError ? 'is-empty' : ''} ${isTheater ? 'theater' : ''} ${isImmersive ? 'immersive' : ''}`}
+        onMouseMove={handleMouseMove}
+        onMouseLeave={handleMouseLeave}
+        onClick={handlePlayerTap}
+      >
       {/* Torrent Streaming Mode Toggle */}
       {currentVideo?.service === 'torrent' && !showPlaceholder && (
         <div className="torrent-mode-selector" style={{
@@ -2982,5 +3004,6 @@ export default function Player({
         </div>
       )}
     </section>
+  </>
   );
 }
