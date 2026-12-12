@@ -4,6 +4,9 @@ dist/
 .env.*
 *.log
 
+# macOS Finder metadata
+.DS_Store
+
 # Test artifacts & binaries
 e2e_error.html
 dom.html
