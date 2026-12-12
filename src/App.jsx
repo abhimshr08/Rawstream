@@ -69,7 +69,7 @@ function resolveBackendUrl() {
   }
 
   if (isStaticHost) {
-    return 'https://rawstream-backend.onrender.com';
+    return 'https://unmeditating-denita-unsearchably.ngrok-free.dev';
   }
 
   // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.
