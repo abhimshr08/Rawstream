@@ -69,7 +69,10 @@ function resolveBackendUrl() {
   }
 
   if (isStaticHost) {
-    return 'https://periodic-comments-heaven-soma.trycloudflare.com';
+    // Quick tunnels get a new hostname whenever cloudflared restarts. Update
+    // this constant (and ALLOWED_MEDIA_HOSTS in server.js) after a restart, or
+    // point a device at a specific backend with `?api=https://...`.
+    return 'https://oem-oval-shirts-protecting.trycloudflare.com';
   }
 
   // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.
