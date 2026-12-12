@@ -1,14 +1,14 @@
-version: '3.8'
-
 services:
   rawstream:
     build: .
     container_name: rawstream
     ports:
-      - "3000:3000"
+      - "${HOST_PORT:-3000}:3000"
     volumes:
       - rawstream_data:/data
       - rawstream_scratch:/app/scratch
+      # Keep downloaded torrent pieces across container restarts.
+      - rawstream_torrents:/tmp/webtorrent
     environment:
       - PORT=3000
       - NODE_ENV=production
@@ -16,10 +16,12 @@ services:
       - MAX_ACTIVE_TRANSCODES=3
       - HLS_CACHE_MAX_MB=1500
       - FRONTEND_URL=https://abhimshr08.github.io
-      # Supabase/PostgreSQL for persistent sessions/history (REQUIRED for login to work)
-      # Get from Supabase Dashboard → Settings → Database → Connection String → Transaction Pooler
-      # Format: postgresql://postgres:[PASSWORD]@db.[PROJECT-REF].supabase.co:6543/postgres
-      - DATABASE_URL=postgresql://postgres.dnzevnmdsouxzaqjqvik:REDACTED_DB_PASSWORD@aws-1-ap-southeast-2.pooler.supabase.com:6543/postgres
+      - ADMIN_USERNAME=${ADMIN_USERNAME}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD}
+      # Supabase/PostgreSQL for persistent sessions/history (REQUIRED for login to work).
+      # Read from .env (git-ignored) so credentials are never committed.
+      # Format: postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:6543/postgres
+      - DATABASE_URL=${DATABASE_URL}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
@@ -43,4 +45,5 @@ services:
 volumes:
   rawstream_data:
   rawstream_scratch:
+  rawstream_torrents:
   # postgres_data:
