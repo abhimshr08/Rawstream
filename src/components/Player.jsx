@@ -1837,17 +1837,22 @@ export default function Player({
   const isTouchDevice = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
 
   // Keep the page from scrolling behind the immersive (in-page fullscreen) view.
+  // Also add a class to <html> for CSS :has() fallback and safe-area handling.
   useEffect(() => {
-    if (!isImmersive) return undefined;
+    const isFullscreenActive = isImmersive || isFullscreen;
+    if (!isFullscreenActive) return undefined;
+
     const previousOverflow = document.body.style.overflow;
     const previousOverscroll = document.body.style.overscrollBehavior;
     document.body.style.overflow = 'hidden';
     document.body.style.overscrollBehavior = 'none';
+    document.documentElement.classList.add('is-fullscreen-active');
     return () => {
       document.body.style.overflow = previousOverflow;
       document.body.style.overscrollBehavior = previousOverscroll;
+      document.documentElement.classList.remove('is-fullscreen-active');
     };
-  }, [isImmersive]);
+  }, [isImmersive, isFullscreen]);
 
   // Auto-enter immersive mode when a phone is rotated to landscape while a
   // video is playing. Native fullscreen cannot be requested without a user
