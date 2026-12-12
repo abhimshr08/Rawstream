@@ -11,7 +11,7 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 // Drive read-only scope — enough to download files the user has access to
 const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 
-export function useGoogleAuth(apiBaseUrl = '') {
+export function useGoogleAuth(apiBaseUrl = '', fetchFn = fetch) {
   const [clientId, setClientId] = useState('');
   const [token, setToken] = useState(null);
   const [expiry, setExpiry] = useState(0);
@@ -34,7 +34,13 @@ export function useGoogleAuth(apiBaseUrl = '') {
     }
 
     // Fallback: Fetch from backend /api/config
-    fetch(`${apiBaseUrl}/api/config`, { headers: {} })
+    // Use custom fetch function (e.g., fetchWithNgrok for ngrok tunnels)
+    const headers = new Headers({});
+    const url = `${apiBaseUrl}/api/config`;
+    if (url.includes('.ngrok-free.dev') || url.includes('.ngrok.io')) {
+      headers.set('ngrok-skip-browser-warning', 'true');
+    }
+    fetchFn(url, { headers })
       .then(res => res.json())
       .then(data => {
         if (data.googleClientId) {
@@ -42,7 +48,7 @@ export function useGoogleAuth(apiBaseUrl = '') {
         }
       })
       .catch(err => console.error('Failed to fetch runtime client ID:', err));
-  }, []);
+  }, [apiBaseUrl, fetchFn]);
 
   // Returns true if we have a valid non-expired token
   const isValid = !!(token && Date.now() < expiry);
