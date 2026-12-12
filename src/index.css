@@ -427,8 +427,7 @@ p { margin: 0 0 1rem; }
 .player-container.immersive {
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100vh;
+  width: 100dvw;
   height: 100dvh;
   max-width: none;
   max-height: none;
@@ -437,6 +436,7 @@ p { margin: 0 0 1rem; }
   border: 0 !important;
   border-radius: 0 !important;
   z-index: 9999;
+  background: #000 !important;
 }
 .player-container:fullscreen video,
 .player-container:-webkit-full-screen video,
@@ -444,6 +444,83 @@ p { margin: 0 0 1rem; }
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+/* Black background on html/body when in fullscreen/immersive to cover safe-area insets */
+html:has(.player-container:fullscreen),
+html:has(.player-container:-webkit-full-screen),
+html:has(.player-container.immersive),
+body:has(.player-container:fullscreen),
+body:has(.player-container:-webkit-full-screen),
+body:has(.player-container.immersive),
+html.is-fullscreen-active,
+body.is-fullscreen-active {
+  background: #000 !important;
+}
+
+/* Landscape fullscreen/immersive fixes */
+@media (orientation: landscape) {
+  .player-container:fullscreen,
+  .player-container:-webkit-full-screen,
+  .player-container.immersive {
+    /* Ensure full viewport coverage including safe areas */
+    width: 100dvw;
+    height: 100dvh;
+    inset: 0;
+    padding: 0;
+  }
+
+  /* Controls in landscape: allow wrapping, prevent overflow */
+  .player-container:fullscreen .controls-row,
+  .player-container:-webkit-full-screen .controls-row,
+  .player-container.immersive .controls-row {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px;
+    padding-left: max(8px, env(safe-area-inset-left));
+    padding-right: max(8px, env(safe-area-inset-right));
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+
+  .player-container:fullscreen .controls-group,
+  .player-container:-webkit-full-screen .controls-group,
+  .player-container.immersive .controls-group {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .player-container:fullscreen .volume-group,
+  .player-container:-webkit-full-screen .volume-group,
+  .player-container.immersive .volume-group {
+    /* Ensure volume HUD stays inside player container */
+    flex: 0 0 auto;
+    max-width: 120px;
+  }
+
+  /* Volume slider in landscape */
+  .player-container:fullscreen #volume-slider,
+  .player-container:-webkit-full-screen #volume-slider,
+  .player-container.immersive #volume-slider {
+    max-width: 100px;
+  }
+
+  /* Progress bar in landscape */
+  .player-container:fullscreen .progress-container,
+  .player-container:-webkit-full-screen .progress-container,
+  .player-container.immersive .progress-container {
+    flex: 1 1 100%;
+    order: -1;
+    margin-bottom: 4px;
+  }
+
+  /* Video fits container with safe-area padding for controls */
+  .player-container:fullscreen video,
+  .player-container:-webkit-full-screen video,
+  .player-container.immersive video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
 }
 .player-placeholder {
   position: absolute;
