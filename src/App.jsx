@@ -138,7 +138,7 @@ export default function App() {
   }, [apiBaseUrl, isOfflineMode]);
 
   // Google OAuth (for quota-exceeded Drive files)
-  const googleAuth = useGoogleAuth(apiBaseUrl);
+  const googleAuth = useGoogleAuth(apiBaseUrl, fetchWithNgrok);
 
   const [showSettings, setShowSettings] = useState(false);
   const settingsDialogRef = useRef(null);
