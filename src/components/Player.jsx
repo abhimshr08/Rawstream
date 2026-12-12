@@ -677,19 +677,14 @@ export default function Player({
       return;
     }
 
-    // Exit the in-page immersive fallback.
-    if (isImmersive) {
-      manualImmersiveExitRef.current = true;
-      setIsImmersive(false);
-      return;
-    }
-
     // On iOS/touch devices, prefer requesting fullscreen on the <video> element
     // (Chrome/Safari iOS WebKit requires this). On desktop/Android, container works.
     const isTouch = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
     const target = isTouch && video ? video : container;
 
-    // Prefer the real Fullscreen API (hides browser chrome on Android/desktop).
+    // User explicitly tapped fullscreen button → try native fullscreen.
+    // This works even if auto-immersive is active (landscape rotation).
+    // If native fails, fall back to immersive.
     try {
       await requestNativeFullscreen(target);
       // Some browsers resolve the promise without actually entering fullscreen.
@@ -697,6 +692,7 @@ export default function Player({
     } catch (err) {
       // iPhone Safari and some embedded webviews have no element fullscreen.
       // Fill the viewport in-page instead so the button still works.
+      manualImmersiveExitRef.current = false; // Allow re-entry if needed
       setIsImmersive(true);
       setShowControls(true);
     }
