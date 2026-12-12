@@ -914,14 +914,14 @@ export default function App() {
     const target = `/api/torrent/stream?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${encodeURIComponent(fileIndex)}`;
     if (forceTranscode || (quality && quality !== 'original')) {
       const qualityParam = quality && quality !== 'original' ? `&quality=${encodeURIComponent(quality)}` : '';
-      return `/api/stream?url=${encodeURIComponent(target)}&transcode=true${qualityParam}`;
+      return `${apiBaseUrl}/api/stream?url=${encodeURIComponent(target)}&transcode=true${qualityParam}`;
     }
     // Direct stream — no FFmpeg overhead for native h264/AAC MP4 files
-    return target;
+    return `${apiBaseUrl}${target}`;
   };
 
   const buildTorrentProbeUrl = (infoHash, fileIndex = 0) => {
-    return `/api/torrent/stream?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${encodeURIComponent(fileIndex)}`;
+    return `${apiBaseUrl}/api/torrent/stream?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${encodeURIComponent(fileIndex)}`;
   };
 
   const fetchTorrentInfo = async (magnetUri, timeoutMs = 40000) => {
