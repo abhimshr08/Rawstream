@@ -731,6 +731,8 @@ export default function Player({
         case 'Spacebar':
           e.preventDefault();
           if (!video || showPlaceholder) return;
+          // Ignore Space when resume prompt is open - user must explicitly choose Resume/Start Over
+          if (showResumePrompt) return;
           if (video.paused) {
             video.play().catch(() => {});
           } else {
@@ -771,7 +773,10 @@ export default function Player({
           if (toggleTheaterRef.current) toggleTheaterRef.current();
           break;
         case 'Escape':
-          if (isImmersiveRef.current) {
+          if (showResumePrompt) {
+            e.preventDefault();
+            handleResumePlayback(false); // Treat Escape as "Start Over"
+          } else if (isImmersiveRef.current) {
             e.preventDefault();
             manualImmersiveExitRef.current = true;
             setIsImmersive(false);
@@ -2904,7 +2909,7 @@ export default function Player({
 
 
       {/* Play Overlay Screen Button */}
-      {!isPlaying && !showPlaceholder && !videoError && !isBuffering && !useEmbed && (!isTorrent || torrentPlayerMode === 'p2p' || torrentPlayerMode === 'server') && (
+      {!isPlaying && !showPlaceholder && !videoError && !isBuffering && !useEmbed && !showResumePrompt && (!isTorrent || torrentPlayerMode === 'p2p' || torrentPlayerMode === 'server') && (
         <div id="play-overlay" className="play-overlay" onClick={(e) => { e.stopPropagation(); togglePlay(); }}>
           <button className="large-play-btn" aria-label="Play">
             <svg viewBox="0 0 24 24" fill="currentColor">
