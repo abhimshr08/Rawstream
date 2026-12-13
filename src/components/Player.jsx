@@ -2403,9 +2403,9 @@ export default function Player({
           .then(() => logDebug('Playback autoplay initiated.'))
           .catch((err) => {
             logDebug(`Autoplay blocked: ${err.message}. Click play to start.`);
-            if (isTorrent && initialRetryCountRef.current < 5) {
-              logDebug('[Player] Keeping buffering spinner for torrent initial load retry.');
-            } else {
+            // When autoplay is blocked (e.g. interrupted by pause),
+            // stop showing the buffering spinner so the play overlay appears
+            if (isTorrent) {
               setIsBuffering(false);
               clearTorrentWatchdog();
             }
