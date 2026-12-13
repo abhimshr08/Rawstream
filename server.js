@@ -3040,6 +3040,26 @@ app.get('/api/torrent/stream', async (req, res) => {
       // Continue to serve the file directly below
     }
 
+    // ── Prioritize first pieces for immediate playback start ──────────────────────
+    // The first few pieces contain MP4 ftyp/moov/mdat headers needed to begin playback.
+    // If they're not fully downloaded, the browser will stall. Select them at highest
+    // priority when the stream is first requested (start === 0).
+    if (start === 0 && !isFfmpeg && !isProbe) {
+      // How many initial pieces to prioritize - covers first ~1MB typically
+      const firstPiecesToPrioritize = Math.min(5, servedEndPiece - startPiece + 1);
+      for (let i = 0; i < firstPiecesToPrioritize; i++) {
+        const pieceIdx = startPiece + i;
+        if (pieceIdx <= servedEndPiece) {
+          try {
+            torrent.select(pieceIdx, pieceIdx, priorityHigh);
+          } catch (err) {
+            // Ignore selection errors
+          }
+        }
+      }
+      console.log(`[TorrentStream] Prioritized first ${firstPiecesToPrioritize} pieces (${startPiece}-${startPiece + firstPiecesToPrioritize - 1}) for immediate playback`);
+    }
+
     // Only FFmpeg needs the full-range guard: its FileIterator selects the whole
     // remaining file. Browsers are already bounded to a 32MB chunk, so the
     // iterator's own selection is exactly the right size and must be kept — it
