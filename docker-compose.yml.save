@@ -18,7 +18,7 @@ services:
       # Supabase/PostgreSQL for persistent sessions/history (REQUIRED for login to work)
       # Get from Supabase Dashboard → Settings → Database → Connection String → Transaction Pooler
       # Format: postgresql://postgres:[PASSWORD]@db.[PROJECT-REF].supabase.co:6543/postgres
-      - DATABASE_URL=postgresql://postgres.dnzevnmdsouxzaqjqvik:REDACTED_DB_PASSWORD@aws-1-ap-southeast-2.pooler.supabase.com:6543/postgres
+      - DATABASE_URL=${DATABASE_URL}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]

@@ -69,7 +69,10 @@ function resolveBackendUrl() {
   }
 
   if (isStaticHost) {
-    return 'https://locale-municipality-neighbors-balance.trycloudflare.com';
+    // Quick tunnels get a new hostname whenever cloudflared restarts. Update
+    // this constant (and ALLOWED_MEDIA_HOSTS in server.js) after a restart, or
+    // point a device at a specific backend with `?api=https://...`.
+    return 'https://pond-makeup-truth-emissions.trycloudflare.com';
   }
 
   // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.
@@ -1000,14 +1003,28 @@ export default function App() {
         magnetUri = `magnet:?xt=urn:btih:${info.infoHash}&dn=${encodeURIComponent(info.name)}`;
       }
 
+      // If resuming from history, use the saved torrentFileIndex to ensure we play the same file
+      const resumeFileIndex = (resumeSource && typeof resumeSource.torrentFileIndex === 'number')
+        ? resumeSource.torrentFileIndex
+        : null;
+
       const initialInfo = {
         ...info,
         files: info.files || []
       };
       setActiveTorrentInfo(initialInfo);
 
-      const initialFile = findPreferredTorrentFile(initialInfo.files);
-      const initialFileIndex = initialFile ? initialFile.index : 0;
+      // Use saved file index from history if available, otherwise find preferred file
+      let initialFile = null;
+      let initialFileIndex = 0;
+      if (resumeFileIndex !== null && initialInfo.files && initialInfo.files[resumeFileIndex]) {
+        initialFile = initialInfo.files[resumeFileIndex];
+        initialFileIndex = resumeFileIndex;
+        logDebug(`[loadTorrent] Resuming from history using saved file index: ${initialFileIndex} (${initialFile.name})`);
+      } else {
+        initialFile = findPreferredTorrentFile(initialInfo.files);
+        initialFileIndex = initialFile ? initialFile.index : 0;
+      }
       const streamUrl = buildTorrentServerStreamUrl(initialInfo.infoHash, initialFileIndex);
       const title = initialFile ? initialFile.name : initialInfo.name;
 
@@ -1075,8 +1092,17 @@ export default function App() {
             };
             setActiveTorrentInfo(mergedInfo);
             if (mergedInfo.files && mergedInfo.files.length > 0) {
-              const preferredFile = findPreferredTorrentFile(mergedInfo.files);
-              const targetIndex = preferredFile ? preferredFile.index : 0;
+              // Use saved file index from history if available, otherwise find preferred file
+              let targetFile = null;
+              let targetIndex = 0;
+              if (resumeFileIndex !== null && mergedInfo.files[resumeFileIndex]) {
+                targetFile = mergedInfo.files[resumeFileIndex];
+                targetIndex = resumeFileIndex;
+                logDebug(`[loadTorrent] Resuming from history using saved file index: ${targetIndex} (${targetFile.name})`);
+              } else {
+                targetFile = findPreferredTorrentFile(mergedInfo.files);
+                targetIndex = targetFile ? targetFile.index : 0;
+              }
               const newStreamUrl = buildTorrentServerStreamUrl(mergedInfo.infoHash, targetIndex);
 
               // Start with direct playback; the background probe below decides
@@ -1088,7 +1114,7 @@ export default function App() {
 
               const videoObj = attachResumeProgress({
                 id: mergedInfo.infoHash,
-                title: preferredFile ? preferredFile.name : mergedInfo.name,
+                title: targetFile ? targetFile.name : mergedInfo.name,
                 originalUrl: magnetUri,
                 streamUrl: newStreamUrl,
                 rawStreamUrl: `/api/torrent/stream?infoHash=${encodeURIComponent(mergedInfo.infoHash)}&fileIndex=${encodeURIComponent(targetIndex)}`,
@@ -1125,6 +1151,7 @@ export default function App() {
           } else if (isStaticHost && backendReachable === false) {
             // Only force browser P2P if backend is genuinely offline/unreachable on static hosts
             logDebug('[Torrent] Backend unreachable on static host. Falling back to browser P2P mode.');
+            const p2pFileIndex = (resumeFileIndex !== null) ? resumeFileIndex : 0;
             const videoObj = attachResumeProgress({
               id: initialInfo.infoHash,
               title: initialInfo.name || 'Torrent Stream',
@@ -1132,7 +1159,7 @@ export default function App() {
               streamUrl: magnetUri,
               rawStreamUrl: magnetUri,
               service: 'torrent',
-              torrentFileIndex: 0,
+              torrentFileIndex: p2pFileIndex,
               forceBrowserP2P: true,
               timestamp: Date.now()
             }, resumeSource);
@@ -1144,16 +1171,17 @@ export default function App() {
           } else {
             // Backend server is available: use server torrent stream route so FFmpeg transcodes MKV/H.265 files for full video display
             logDebug('[Torrent] Using server stream route for torrent playback.');
-            const newStreamUrl = buildTorrentServerStreamUrl(initialInfo.infoHash, 0);
+            const serverFileIndex = (resumeFileIndex !== null) ? resumeFileIndex : 0;
+            const newStreamUrl = buildTorrentServerStreamUrl(initialInfo.infoHash, serverFileIndex);
             setNeedsTranscode(false);
             const videoObj = attachResumeProgress({
               id: initialInfo.infoHash,
               title: initialInfo.name || 'Torrent Stream',
               originalUrl: magnetUri,
               streamUrl: newStreamUrl,
-              rawStreamUrl: `/api/torrent/stream?infoHash=${encodeURIComponent(initialInfo.infoHash)}&fileIndex=0`,
+              rawStreamUrl: `/api/torrent/stream?infoHash=${encodeURIComponent(initialInfo.infoHash)}&fileIndex=${encodeURIComponent(serverFileIndex)}`,
               service: 'torrent',
-              torrentFileIndex: 0,
+              torrentFileIndex: serverFileIndex,
               timestamp: Date.now()
             }, resumeSource);
             setCurrentVideo(videoObj);

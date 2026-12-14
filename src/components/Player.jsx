@@ -211,6 +211,7 @@ export default function Player({
   const [cachedRanges, setCachedRanges] = useState([]);
   const [showPlaceholder, setShowPlaceholder] = useState(true);
   const [videoError, setVideoError] = useState(null);
+  const [torrentReady, setTorrentReady] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isImmersive, setIsImmersive] = useState(false);
   const [isTheater, setIsTheater] = useState(false);
@@ -731,6 +732,8 @@ export default function Player({
         case 'Spacebar':
           e.preventDefault();
           if (!video || showPlaceholder) return;
+          // Ignore Space when resume prompt is open - user must explicitly choose Resume/Start Over
+          if (showResumePrompt) return;
           if (video.paused) {
             video.play().catch(() => {});
           } else {
@@ -771,7 +774,10 @@ export default function Player({
           if (toggleTheaterRef.current) toggleTheaterRef.current();
           break;
         case 'Escape':
-          if (isImmersiveRef.current) {
+          if (showResumePrompt) {
+            e.preventDefault();
+            handleResumePlayback(false); // Treat Escape as "Start Over"
+          } else if (isImmersiveRef.current) {
             e.preventDefault();
             manualImmersiveExitRef.current = true;
             setIsImmersive(false);
@@ -1127,6 +1133,48 @@ export default function Player({
     const pollId = setInterval(pushStats, 1500);
     return () => { cancelled = true; clearInterval(pollId); };
   }, [currentVideo?.id, currentVideo?.service, currentVideo?.name, currentVideo?.title, torrentPlayerMode, apiBaseUrl, onTorrentStats]);
+
+  // Poll torrent status until pieces are downloaded (for server-mode torrents)
+  useEffect(() => {
+    const isServerTorrent = currentVideo?.service === 'torrent' && torrentPlayerMode === 'server';
+    const infoHash = currentVideo?.id ? String(currentVideo.id).toLowerCase() : '';
+    if (!isServerTorrent || !infoHash || !apiBaseUrl) return;
+
+    let cancelled = false;
+
+    const pollTorrentReady = async () => {
+      const maxWait = 60000; // 60 seconds max wait
+      const startTime = Date.now();
+
+      while (!cancelled && Date.now() - startTime < maxWait) {
+        try {
+          const res = await fetch(`${apiBaseUrl}/api/torrent/status?infoHash=${encodeURIComponent(infoHash)}`);
+          if (res.ok) {
+            const status = await res.json();
+            // If torrent is ready and has progress, we can proceed
+            if (status.progress && status.progress > 0 && status.piecesDownloaded > 0) {
+              logDebug(`[Player] Torrent ready: ${Math.round(status.progress * 100)}% progress, ${status.piecesDownloaded} pieces`);
+              setTorrentReady(true);
+              return;
+            }
+            // If status is "adding" or no progress yet, wait and retry
+            logDebug(`[Player] Torrent not ready yet: ${JSON.stringify(status).slice(0, 100)}`);
+          }
+        } catch (e) {
+          // Ignore fetch errors, retry
+        }
+        if (!cancelled) await new Promise(r => setTimeout(r, 2000));
+      }
+      if (!cancelled) {
+        logDebug('[Player] Torrent readiness timeout');
+        setVideoError({ type: 'generic', message: 'Torrent failed to connect to peers within 60 seconds. Try again later.' });
+        setIsBuffering(false);
+      }
+    };
+
+    pollTorrentReady();
+    return () => { cancelled = true; };
+  }, [currentVideo?.id, currentVideo?.service, torrentPlayerMode, apiBaseUrl]);
 
   useEffect(() => {
     const isServerTorrentBuffering =
@@ -2267,12 +2315,24 @@ export default function Player({
 
     // For torrent server streams we use the HTML5 player only in server mode.
     // In Browser P2P mode we let the WebTorrent effect manage the video source.
-    const isServerTorrent = isTorrent && torrentPlayerMode === 'server' && 
-      (currentVideo.streamUrl?.includes('/api/stream') || 
+    const isServerTorrent = isTorrent && torrentPlayerMode === 'server' &&
+      (currentVideo.streamUrl?.includes('/api/stream') ||
        currentVideo.streamUrl?.includes('/api/torrent/stream'));
     if (isTorrent && !isServerTorrent) {
       setIsBuffering(false);
       return;
+    }
+
+    // Wait for torrent to have pieces downloaded before attempting playback
+    if (isServerTorrent && apiBaseUrl && currentVideo?.id) {
+      const infoHash = currentVideo.id.toLowerCase();
+      if (!torrentReady) {
+        setLoaderMessage('Connecting to peers...');
+        setIsBuffering(true);
+        // Reset ready state for new torrent
+        setTorrentReady(false);
+        return;
+      }
     }
 
     const video = videoRef.current;
@@ -2403,9 +2463,9 @@ export default function Player({
           .then(() => logDebug('Playback autoplay initiated.'))
           .catch((err) => {
             logDebug(`Autoplay blocked: ${err.message}. Click play to start.`);
-            if (isTorrent && initialRetryCountRef.current < 5) {
-              logDebug('[Player] Keeping buffering spinner for torrent initial load retry.');
-            } else {
+            // When autoplay is blocked (e.g. interrupted by pause),
+            // stop showing the buffering spinner so the play overlay appears
+            if (isTorrent) {
               setIsBuffering(false);
               clearTorrentWatchdog();
             }
@@ -2904,7 +2964,7 @@ export default function Player({
 
 
       {/* Play Overlay Screen Button */}
-      {!isPlaying && !showPlaceholder && !videoError && !isBuffering && !useEmbed && (!isTorrent || torrentPlayerMode === 'p2p' || torrentPlayerMode === 'server') && (
+      {!isPlaying && !showPlaceholder && !videoError && !isBuffering && !useEmbed && !showResumePrompt && (!isTorrent || torrentPlayerMode === 'p2p' || torrentPlayerMode === 'server') && (
         <div id="play-overlay" className="play-overlay" onClick={(e) => { e.stopPropagation(); togglePlay(); }}>
           <button className="large-play-btn" aria-label="Play">
             <svg viewBox="0 0 24 24" fill="currentColor">
