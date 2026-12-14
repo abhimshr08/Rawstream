@@ -69,7 +69,7 @@ function resolveBackendUrl() {
   }
 
   if (isStaticHost) {
-    return 'https://periodic-comments-heaven-soma.trycloudflare.com';
+    return 'https://locale-municipality-neighbors-balance.trycloudflare.com';
   }
 
   // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.
