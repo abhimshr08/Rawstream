@@ -1202,7 +1202,8 @@ export default function Player({
         infoHash: currentVideo.id,
         lastHealthyAt: Date.now(),
         lastDownloaded: 0,
-        lastProgress: 0
+        lastProgress: 0,
+        hasHadSuccessfulPoll: false
       };
     }
 
@@ -1214,17 +1215,24 @@ export default function Player({
         const res = await fetch(`${apiBaseUrl}/api/torrent/status?infoHash=${encodeURIComponent(currentVideo.id)}`);
         if (res.status === 404) {
           state.lastHttpStatus = 404;
-          state.notFoundCount = (state.notFoundCount || 0) + 1;
-          // The backend lost the torrent (e.g. Render restarted). Two missed
-          // polls mean it is not just a metadata resolution in progress, so
-          // reload the stream: that request re-adds the torrent server-side.
-          if (state.notFoundCount >= 2) {
-            state.notFoundCount = 0;
-            switchTorrentRecovery(
-              '[Watchdog] Server no longer has this torrent (404). Reconnecting...',
-              'Reconnecting to torrent server...',
-              true
-            );
+          // Only count 404 as failure if we've had a successful poll before.
+          // During initial "adding" phase, 404 is expected (torrent in pendingTorrentAdds, not activeTorrents).
+          if (state.hasHadSuccessfulPoll) {
+            state.notFoundCount = (state.notFoundCount || 0) + 1;
+            // The backend lost the torrent (e.g. Render restarted). Two missed
+            // polls mean it is not just a metadata resolution in progress, so
+            // reload the stream: that request re-adds the torrent server-side.
+            if (state.notFoundCount >= 2) {
+              state.notFoundCount = 0;
+              switchTorrentRecovery(
+                '[Watchdog] Server no longer has this torrent (404). Reconnecting...',
+                'Reconnecting to torrent server...',
+                true
+              );
+            }
+          } else {
+            // Still in adding phase - 404 is expected, don't count as failure
+            logDebug('[Watchdog] Torrent not yet active (404 during adding phase)');
           }
           return;
         }
@@ -1233,6 +1241,15 @@ export default function Player({
         const status = await res.json();
         state.lastHttpStatus = res.status;
         state.notFoundCount = 0;
+        // Handle "adding" status (202) - torrent is being added, not ready yet
+        if (status.status === 'adding') {
+          logDebug('[Watchdog] Torrent still adding metadata...');
+          return;
+        }
+        // Mark that we've had at least one successful poll
+        if (status.pieceCount && status.pieceCount > 0) {
+          state.hasHadSuccessfulPoll = true;
+        }
         const downloaded = Number(status.downloaded || 0);
         const progress = Number(status.progress || 0);
         const downloadSpeed = Number(status.downloadSpeed || 0);
