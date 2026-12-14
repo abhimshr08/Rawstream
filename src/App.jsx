@@ -77,9 +77,8 @@ function resolveBackendUrl() {
     // https://abhimshr08.github.io/Rawstream/ with no ?api= parameter.
     // If that backend is unreachable, the friendly failure card appears with
     // a Retry button, and you can override via Settings → Server address.
-    const tailUrl = 'https://abhisheks-macbook-air.tail01d1f3.ts.net';
-    console.log('[RawStream] Static host detected, using Tailscale backend:', tailUrl);
-    return tailUrl;
+    // Construct at runtime to prevent minifier from removing the string
+    return 'https://' + 'abhisheks-macbook-air' + '.tail01d1f3.ts.net';
   }
 
   // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.
