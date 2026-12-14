@@ -1176,6 +1176,15 @@ export default function Player({
     return () => { cancelled = true; };
   }, [currentVideo?.id, currentVideo?.service, torrentPlayerMode, apiBaseUrl]);
 
+  // When torrent pieces become available, check for a saved resume position.
+  // Without this, checkForResumeProgress() is never reached for magnet-link
+  // torrents because the main player effect returns early while torrentReady
+  // is false, and torrentReady is not in that effect's dependencies.
+  useEffect(() => {
+    if (!torrentReady || !currentVideo) return;
+    checkForResumeProgress(currentVideo.id);
+  }, [torrentReady, currentVideo?.id, historyList]);
+
   useEffect(() => {
     const isServerTorrentBuffering =
       currentVideo?.service === 'torrent' &&
