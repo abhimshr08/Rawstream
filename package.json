@@ -32,7 +32,6 @@
   "devDependencies": {
     "@vitejs/plugin-react": "^5.2.0",
     "playwright": "^1.60.0",
-    "terser": "^5.51.4",
     "vite": "^5.0.0"
   },
   "dependencies": {

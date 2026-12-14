@@ -52,7 +52,24 @@ function isStaticHost() {
 const BACKEND_OVERRIDE_KEY = 'rawstream_backend_url';
 const SERVER_ADDRESS_KEY = 'rawstream_server_address';
 
-function resolveBackendUrl() {
+// Runtime config cache to avoid repeated fetches
+let runtimeConfigCache = null;
+
+async function fetchRuntimeConfig() {
+  if (runtimeConfigCache) return runtimeConfigCache;
+  try {
+    const res = await fetch(`${base}/runtime-config.json`, { cache: 'no-cache' });
+    if (res.ok) {
+      runtimeConfigCache = await res.json();
+      return runtimeConfigCache;
+    }
+  } catch (e) {
+    console.warn('[RawStream] Failed to load runtime-config.json:', e.message);
+  }
+  return { tailscaleUrl: 'https://abhisheks-macbook-air.tail01d1f3.ts.net' };
+}
+
+async function resolveBackendUrl() {
   const hostname = window.location.hostname;
   try {
     const params = new URLSearchParams(window.location.search);
@@ -78,10 +95,9 @@ function resolveBackendUrl() {
   if (isStaticHost()) {
     // Default to your Tailscale Serve backend so you can just open
     // https://abhimshr08.github.io/Rawstream/ with no ?api= parameter.
-    // If that backend is unreachable, the friendly failure card appears with
-    // a Retry button, and you can override via Settings → Server address.
-    // Injected at build time via Vite define to prevent minifier removal.
-    return __TAILSCALE_URL__;
+    // Loaded from runtime-config.json at startup to prevent minifier removal.
+    const config = await fetchRuntimeConfig();
+    return config.tailscaleUrl || 'https://abhisheks-macbook-air.tail01d1f3.ts.net';
   }
 
   // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.
@@ -104,7 +120,20 @@ export default function App() {
   const [showAuth, setShowAuth] = useState(!session.token);
 
   // Backend URL Config State (Default dynamic resolution)
-  const [backendUrl, setBackendUrl] = useState(resolveBackendUrl);
+  const [backendUrl, setBackendUrl] = useState('');
+  const [backendUrlResolved, setBackendUrlResolved] = useState(false);
+
+  // Resolve backend URL asynchronously on mount
+  useEffect(() => {
+    let mounted = true;
+    resolveBackendUrl().then(url => {
+      if (mounted) {
+        setBackendUrl(url);
+        setBackendUrlResolved(true);
+      }
+    });
+    return () => { mounted = false; };
+  }, []);
 
   const apiBaseUrl = backendUrl.trim().replace(/\/$/, '');
 
@@ -1422,6 +1451,18 @@ export default function App() {
       setShowDebug(true);
     }
   }, []);
+
+  // Show loading while backend URL is being resolved (only on static hosts)
+  if (!backendUrlResolved && isStaticHost()) {
+    return (
+      <div className="app-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: 'var(--bg)' }}>
+        <div style={{ textAlign: 'center', color: 'var(--ink-soft)' }}>
+          <div className="spinner" style={{ width: '40px', height: '40px', border: '3px solid var(--border)', borderTopColor: 'var(--accent-primary)', borderRadius: '50%', animation: 'spin 1s linear infinite', margin: '0 auto 1rem' }} />
+          <p>Loading configuration...</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="app-container" onDragOver={(e) => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)} onDrop={async (e) => {
