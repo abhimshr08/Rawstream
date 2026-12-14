@@ -40,6 +40,9 @@ jobs:
           grep -A 20 "if (isStaticHost)" src/App.jsx
           echo "=== End ==="
 
+      - name: Clear Vite cache
+        run: rm -rf node_modules/.vite
+
       - name: Build
         run: npm run build
         env:
