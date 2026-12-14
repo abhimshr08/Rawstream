@@ -1297,13 +1297,15 @@ const CORS_ORIGINS = new Set([
   ...(process.env.FRONTEND_URL ? [process.env.FRONTEND_URL.replace(/\/$/, '')] : []),
   // ngrok free tier tunnels (ephemeral subdomains)
   'https://*.ngrok-free.dev',
-  'https://*.ngrok.io'
+  'https://*.ngrok.io',
+  // Tailscale Serve HTTPS origins inside your tailnet.
+  'https://*.ts.net'
 ]);
 
 function isAllowedOrigin(origin) {
   if (!origin) return false;
   if (CORS_ORIGINS.has(origin)) return true;
-  // Wildcard subdomain matching for ngrok tunnels
+  // Wildcard subdomain matching for ngrok and Tailscale origins.
   for (const allowed of CORS_ORIGINS) {
     if (allowed.includes('*')) {
       const pattern = allowed.replace(/\*/g, '([^.]+)');
@@ -1319,6 +1321,8 @@ function isAllowedOrigin(origin) {
     }
     // The project Pages host (repo may be renamed without breaking CORS).
     if (u.protocol === 'https:' && u.hostname === 'abhimshr08.github.io') return true;
+    // Any Tailscale Serve HTTPS origin (belt and suspenders for the wildcard).
+    if (u.protocol === 'https:' && u.hostname.endsWith('.ts.net')) return true;
   } catch { /* malformed Origin */ }
   return false;
 }
@@ -1331,7 +1335,7 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, PATCH, DELETE');
-  res.setHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Authorization,x-auth-token,ngrok-skip-browser-warning');
+  res.setHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Authorization,x-auth-token,ngrok-skip-browser-warning,Range,Content-Range,Accept-Ranges');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');

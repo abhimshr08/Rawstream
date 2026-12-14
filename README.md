@@ -225,17 +225,23 @@ come from your own machine instead of a metered PaaS.
     ```
     Find it with `ipconfig getifaddr en0` (macOS) or `hostname -I` (Linux).
     Allow incoming connections for `node` if the OS firewall asks.
-5.  **Remote access** (optional):
-    - Prefer private **[Tailscale](deploy/tailscale/README.md)** — no public
-      exposure, no CDN video restriction, works from your laptop/phone.
-    - A **[Cloudflare Tunnel](deploy/cloudflared/README.md)** also works for the
-      UI, but Cloudflare's free terms restrict proxying video through their CDN.
-      Use the LAN address for TV and treat the tunnel as occasional-access
-      only.
+5.  **Remote access** (default: **Tailscale Serve**):
+    - **[Tailscale Serve](deploy/tailscale/README.md)** — the recommended way to
+      reach your home backend from GitHub Pages, your phone, or laptop. It gives
+      you a private `https://<machine>.<tailnet>.ts.net` URL with a real
+      certificate, no public exposure, and no CDN video restrictions. Viewers
+      need the Tailscale app and access to your tailnet. This replaces the old
+      Cloudflare quick tunnel (`trycloudflare.com`), which had no uptime
+      guarantee, a 200-request cap, and a changing URL on every restart.
+    - **[Cloudflare Tunnel](deploy/cloudflared/README.md)** — kept only as an
+      optional testing path. Cloudflare's free terms restrict proxying video
+      through their CDN, and quick tunnel URLs change on every restart. Use the
+      LAN address for TV and treat Cloudflare as occasional-access only.
 6.  Keep it running after logout/reboot: copy
     `deploy/home/com.rawstream.server.plist.example` to
-    `~/Library/LaunchAgents/com.rawstream.server.plist`, replace `__USER__` /
-    `__REPO__`, then `launchctl load -w ...`.
+    `~/Library/LaunchAgents/com.rawstream.server.plist`, replace `__REPO__`,
+    then `launchctl load -w ...`. The plist runs `caffeinate -s` so the Mac
+    stays awake while serving.
 
 A laptop that sleeps stops serving. For an always-on setup use a desktop/mini
 PC, or prevent sleep while plugged in (`caffeinate -s`). Accounts/history live
@@ -245,15 +251,61 @@ machine rebuild.
 > **LAN HTTP and browser security:** `http://192.168.x.x` is not a secure
 > context, so browser WebRTC/P2P and client-side `.torrent` parsing are
 > unavailable. That is fine for the TV workflow: use **magnet links** with
-> **Server Stream**, which is the default on TVs. Use HTTPS (tunnel, Tailscale
-> Serve, or a local certificate) if you need P2P or `.torrent` uploads.
+> **Server Stream**, which is the default on TVs. Use HTTPS (Tailscale Serve,
+> tunnel, or a local certificate) if you need P2P or `.torrent` uploads.
 
-**Keeping the GitHub Pages UI?** Point it at the home backend once:
+**Keeping the GitHub Pages UI?** Point it at your Tailscale backend once:
 ```
-https://abhimshr08.github.io/Rawstream/?api=https://stream.example.com
+https://abhimshr08.github.io/Rawstream/?api=https://<machine>.<tailnet>.ts.net
 ```
 `?api=reset` clears the saved override. When the UI and API are served from the
-same origin (home server, LAN, tunnel), no override is needed.
+same origin (home server, LAN, Tailscale), no override is needed.
+
+
+## 🦭 Share with friends over Tailscale
+
+Tailscale Serve lets friends or family watch from your home backend without
+exposing port 3000 to the public internet.
+
+### 1. On the home machine
+
+Install Tailscale and log in:
+
+```bash
+brew install --cask tailscale
+open -a Tailscale
+tailscale up
+```
+
+Then start RawStream (the script configures Tailscale Serve automatically):
+
+```bash
+./deploy/home/start.sh
+```
+
+The script prints your backend URL, e.g.:
+```
+🔗 Backend reachable at: https://abhisheks-macbook-air.<tailnet>.ts.net
+```
+
+### 2. On your friends' devices
+
+Each person installs the Tailscale app and accepts your invite (or joins via a
+shared device). Once they're in your tailnet, they open:
+
+```
+https://abhimshr08.github.io/Rawstream/?api=https://<machine>.<tailnet>.ts.net
+```
+
+Or they set the **Server address** in Settings to that `ts.net` URL.
+
+### 3. Plan limits
+
+Tailscale **Personal (free)** is for non-commercial use, up to 6 users, and
+unlimited devices. If you need more, see Tailscale's pricing for larger plans.
+
+Do **not** use `tailscale funnel` — it publishes to the public internet with
+non-configurable bandwidth limits and no access control.
 
 ---
 
