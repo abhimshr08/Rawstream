@@ -1370,7 +1370,9 @@ const ALLOWED_MEDIA_HOSTS = [
   ...(process.env.ALLOWED_MEDIA_HOSTS || '').split(','),
   process.env.RENDER_EXTERNAL_HOSTNAME,
   process.env.RAILWAY_PUBLIC_DOMAIN,
-  'locale-municipality-neighbors-balance.trycloudflare.com'
+  // Current Cloudflare quick tunnel used by the GitHub Pages frontend. Update
+  // this when the tunnel hostname changes.
+  'pond-makeup-truth-emissions.trycloudflare.com'
 ].map(h => (h || '').trim().toLowerCase()).filter(Boolean);
 const LOOPBACK_ALLOWED_PATHS = ['/api/torrent/stream', '/api/gdrive-stream'];
 const FFMPEG_PROTOCOLS = 'http,https,tcp,tls,crypto';
@@ -3040,6 +3042,26 @@ app.get('/api/torrent/stream', async (req, res) => {
         console.error('[TorrentStream] Failed to select moov end piece:', err.message);
       }
       // Continue to serve the file directly below
+    }
+
+    // ── Prioritize first pieces for immediate playback start ──────────────────────
+    // The first few pieces contain MP4 ftyp/moov/mdat headers needed to begin playback.
+    // If they're not fully downloaded, the browser will stall. Select them at highest
+    // priority when the stream is first requested (start === 0).
+    if (start === 0 && !isFfmpeg && !isProbe) {
+      // How many initial pieces to prioritize - covers first ~1MB typically
+      const firstPiecesToPrioritize = Math.min(5, servedEndPiece - startPiece + 1);
+      for (let i = 0; i < firstPiecesToPrioritize; i++) {
+        const pieceIdx = startPiece + i;
+        if (pieceIdx <= servedEndPiece) {
+          try {
+            torrent.select(pieceIdx, pieceIdx, priorityHigh);
+          } catch (err) {
+            // Ignore selection errors
+          }
+        }
+      }
+      console.log(`[TorrentStream] Prioritized first ${firstPiecesToPrioritize} pieces (${startPiece}-${startPiece + firstPiecesToPrioritize - 1}) for immediate playback`);
     }
 
     // Only FFmpeg needs the full-range guard: its FileIterator selects the whole
