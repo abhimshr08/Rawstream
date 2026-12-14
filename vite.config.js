@@ -11,7 +11,7 @@ const devApi = process.env.VITE_DEV_API || 'http://localhost:3000';
 
 // Default Tailscale backend for GitHub Pages static hosting.
 // Injected at build time via define to prevent minifier from removing it.
-const tailScaleUrl = process.env.VITE_TAILSCALE_URL || 'https://abhisheks-macbook-air.tail01d1f3.ts.net';
+const tailScaleUrl = process.env.VITE_TAILSCALE_URL || 'https://abhisheks-macbook-air.tail01d1f3.ts.net?build=vite-define-test';
 
 export default defineConfig({
   plugins: [react()],
