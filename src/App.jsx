@@ -58,7 +58,8 @@ let runtimeConfigCache = null;
 async function fetchRuntimeConfig() {
   if (runtimeConfigCache) return runtimeConfigCache;
   try {
-    const res = await fetch(`${base}/runtime-config.json`, { cache: 'no-cache' });
+    // Use relative path - works from any base URL since config is at same origin
+    const res = await fetch('./runtime-config.json', { cache: 'no-cache' });
     if (res.ok) {
       runtimeConfigCache = await res.json();
       return runtimeConfigCache;
