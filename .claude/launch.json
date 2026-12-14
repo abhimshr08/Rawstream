@@ -12,6 +12,10 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["start"],
       "port": 3000
+    },
+    {
+      "name": "github-pages",
+      "url": "https://abhimshr08.github.io/Rawstream/"
     }
   ]
 }

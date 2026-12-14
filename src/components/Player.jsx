@@ -880,6 +880,7 @@ export default function Player({
   // free-tier backend several attempts before surfacing an error.
   const MAX_STREAM_RECONNECT_ATTEMPTS = 6;
   const torrentWatchdogRef = useRef(null);
+  const wasTorrentReadyRef = useRef(false);
   const bufferingTimerRef = useRef(null);
   const recoveryRetryTimerRef = useRef(null);
   const recoveryListenersRef = useRef(null);
@@ -2288,11 +2289,20 @@ export default function Player({
       recoveryTimeRef.current = 0;
       isRecoveringRef.current = false;
       clearTorrentRecoveryRetry();
+      wasTorrentReadyRef.current = false;
       if (stablePlaybackTimerRef.current) {
         clearTimeout(stablePlaybackTimerRef.current);
         stablePlaybackTimerRef.current = null;
       }
     }
+
+    // Detect when torrent just became ready so we force a source setup even
+    // when no other dependency changed (e.g. probe still pending).
+    const isServerTorrentEffect =
+      currentVideo?.service === 'torrent' && torrentPlayerMode === 'server';
+    const justBecameTorrentReady =
+      isServerTorrentEffect && torrentReady && !wasTorrentReadyRef.current;
+    wasTorrentReadyRef.current = torrentReady;
     if (!isSameVideo || streamUrlChanged) {
       sourceLoadStartedAtRef.current = Date.now();
     }
@@ -2313,7 +2323,10 @@ export default function Player({
       !embedChanged &&
       // A late-arriving codec from the probe only matters when we are building a
       // transcode URL; a native stream does not need to be reloaded for it.
-      !(needsTranscode && vcodecChanged)
+      !(needsTranscode && vcodecChanged) &&
+      // If the torrent just became ready, we must set up the source even if
+      // nothing else changed (e.g. probe is still running).
+      !justBecameTorrentReady
     ) {
       logDebug('[Player useEffect] Same video and core stream parameters unchanged. Skipping source reload.');
       return;
@@ -2541,7 +2554,7 @@ export default function Player({
       clearServerTorrentWatchdog();
       clearBuffering();
     };
-  }, [currentVideo, torrentPlayerMode, needsTranscode, selectedQuality, vcodec, acodec, useEmbed, hlsEnabled]);
+  }, [currentVideo, torrentPlayerMode, needsTranscode, selectedQuality, vcodec, acodec, useEmbed, hlsEnabled, torrentReady]);
 
   // Clean up timers on unmount
   useEffect(() => {

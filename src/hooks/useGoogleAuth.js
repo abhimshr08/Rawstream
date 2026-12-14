@@ -35,6 +35,8 @@ export function useGoogleAuth(apiBaseUrl = '', fetchFn = fetch) {
 
     // Fallback: Fetch from backend /api/config
     // Use custom fetch function (e.g., fetchWithNgrok for ngrok tunnels)
+    // Skip when apiBaseUrl is empty (e.g. before backend URL resolves on static hosts)
+    if (!apiBaseUrl) return;
     const headers = new Headers({});
     const url = `${apiBaseUrl}/api/config`;
     if (url.includes('.ngrok-free.dev') || url.includes('.ngrok.io')) {

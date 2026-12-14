@@ -246,6 +246,11 @@ export default function App() {
       setBackendReachable(null);
       return;
     }
+    // Don't ping the backend until the runtime URL has been resolved.
+    // On static hosts (GitHub Pages) apiBaseUrl starts empty, which would
+    // hit /api/config on the Pages origin and return HTML (SPA fallback),
+    // falsely marking the backend as unreachable.
+    if (!backendUrlResolved) return;
     const pingBackend = async () => {
       setBackendReachable(null);
       try {
@@ -263,7 +268,7 @@ export default function App() {
       }
     };
     pingBackend();
-  }, [apiBaseUrl, isOfflineMode]);
+  }, [apiBaseUrl, isOfflineMode, backendUrlResolved]);
 
   // Google OAuth (for quota-exceeded Drive files)
   const googleAuth = useGoogleAuth(apiBaseUrl, fetchWithTunnel);
