@@ -9,9 +9,16 @@ const base = process.env.VITE_BASE_URL || './';
 // at a remote backend with VITE_DEV_API=http://host:port if needed.
 const devApi = process.env.VITE_DEV_API || 'http://localhost:3000';
 
+// Default Tailscale backend for GitHub Pages static hosting.
+// Injected at build time via define to prevent minifier from removing it.
+const tailScaleUrl = process.env.VITE_TAILSCALE_URL || 'https://abhisheks-macbook-air.tail01d1f3.ts.net';
+
 export default defineConfig({
   plugins: [react()],
   base,
+  define: {
+    __TAILSCALE_URL__: JSON.stringify(tailScaleUrl)
+  },
   server: {
     port: 5173,
     open: true,

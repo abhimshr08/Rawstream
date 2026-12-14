@@ -80,8 +80,8 @@ function resolveBackendUrl() {
     // https://abhimshr08.github.io/Rawstream/ with no ?api= parameter.
     // If that backend is unreachable, the friendly failure card appears with
     // a Retry button, and you can override via Settings → Server address.
-    // Construct at runtime to prevent minifier from removing the string
-    return 'https://' + 'abhisheks-macbook-air' + '.tail01d1f3.ts.net';
+    // Injected at build time via Vite define to prevent minifier removal.
+    return __TAILSCALE_URL__;
   }
 
   // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.
