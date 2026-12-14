@@ -28,12 +28,15 @@ const isTvBrowser = typeof navigator !== 'undefined' && (
   /SmartTV|Tizen|WebOS|LG\sBrowser|LG\sTV|JioSphere|Jio\sSphere|JioPages|Jio\sPages|SamsungTV|SonyTV|AppleTV|Panasonic|Philips|Viera|Roku|Opera\sTV|NetCast|DuneHD|Vizio/i.test(navigator.userAgent)
 );
 
-const isStaticHost = typeof window !== 'undefined' && (
-  window.location.hostname.endsWith('.github.io') ||
-  window.location.hostname.endsWith('.netlify.app') ||
-  window.location.hostname.endsWith('.vercel.app') ||
-  window.location.hostname.endsWith('.pages.dev')
-);
+// Check at runtime (not build time) to prevent minifier from constant-folding
+function isStaticHost() {
+  if (typeof window === 'undefined') return false;
+  const h = window.location.hostname;
+  return h.endsWith('.github.io') ||
+         h.endsWith('.netlify.app') ||
+         h.endsWith('.vercel.app') ||
+         h.endsWith('.pages.dev');
+}
 
 // Backend URL resolution.
 //
@@ -72,7 +75,7 @@ function resolveBackendUrl() {
     /* localStorage can throw in private mode; fall through to defaults */
   }
 
-  if (isStaticHost) {
+  if (isStaticHost()) {
     // Default to your Tailscale Serve backend so you can just open
     // https://abhimshr08.github.io/Rawstream/ with no ?api= parameter.
     // If that backend is unreachable, the friendly failure card appears with
@@ -1287,7 +1290,7 @@ export default function App() {
               addToast('No files found in torrent.', 'error');
               setPlayerLoading(false);
             }
-          } else if (isStaticHost && backendReachable === false) {
+          } else if (isStaticHost() && backendReachable === false) {
             // Only force browser P2P if backend is genuinely offline/unreachable on static hosts
             logDebug('[Torrent] Backend unreachable on static host. Falling back to browser P2P mode.');
             const p2pFileIndex = (resumeFileIndex !== null) ? resumeFileIndex : 0;
