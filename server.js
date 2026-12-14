@@ -2361,11 +2361,15 @@ app.get('/api/stream', async (req, res) => {
       // the reason playback stalls. Modern browsers (incl. macOS Chrome/Safari)
       // decode HEVC/H.264 via platform decoders, so copy + remux is the fix.
       // Only re-encode codecs no browser can decode at all.
+      // BUT: HEVC Main 10 (10-bit) is NOT supported by browsers - must transcode.
       const hardUnsupported = ['vc1', 'mpeg2video', 'theora'];
-      const canRemux = !hardUnsupported.includes(sourceVideoCodec);
       const isHevc = sourceVideoCodec === 'hevc' || sourceVideoCodec === 'h265';
+      const isHevc10bit = isHevc && (req.query.pix_fmt?.includes('10') || req.query.profile?.includes('main 10') || sourceVideoCodec === 'hevc');
+      // Since we can't easily detect 10-bit from query params, default HEVC to transcode for safety
+      // because most torrent HEVC is Main 10 (10-bit) which browsers can't play
+      const canRemux = !hardUnsupported.includes(sourceVideoCodec) && !isHevc;
       vopts = canRemux
-        ? ['-c:v', 'copy', ...(isHevc ? ['-tag:v', 'hvc1'] : [])]
+        ? ['-c:v', 'copy']
         : ['-c:v', 'libx264', '-preset', 'ultrafast', '-profile:v', 'high', '-level:v', '4.1', '-crf', '23', '-pix_fmt', 'yuv420p', '-g', '24', '-sc_threshold', '0'];
     } else if (canCopyVideo) {
       // Source is already a browser-compatible codec (h264/vp8/vp9/av1) — just remux, don't re-encode.
