@@ -1216,10 +1216,26 @@ export default function App() {
         addToHistory(videoObj);
         setTorrentStats(null);
 
-        // Run probe in the background
+        // Run probe in the background (wait for backend URL to be resolved)
         logDebug(`[Torrent Probe] Initiating background probe for index ${initialFileIndex}...`);
         const probeUrl = buildTorrentProbeUrl(initialInfo.infoHash, initialFileIndex);
-        fetchWithTunnel(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(probeUrl)}`)
+        const runProbe = async () => {
+          // Wait for backendUrl to be resolved (non-empty)
+          let waitCount = 0;
+          while (!backendUrl && waitCount < 40) { // max 4s
+            await new Promise(r => setTimeout(r, 100));
+            waitCount++;
+          }
+          const base = backendUrl.trim().replace(/\/$/, '');
+          if (!base) {
+            logDebug('[Torrent Probe] Backend URL not resolved, skipping probe');
+            return;
+          }
+          const res = await fetchWithTunnel(`${base}/api/probe?url=${encodeURIComponent(probeUrl)}`);
+          if (res.ok) return res.json();
+          throw new Error(`HTTP ${res.status}`);
+        };
+        runProbe()
           .then(res => {
             if (res.ok) return res.json();
             throw new Error(`HTTP ${res.status}`);
@@ -1235,6 +1251,7 @@ export default function App() {
           .catch(err => {
             logDebug(`[Torrent Probe] Background probe failed: ${err.message}`);
           });
+        runProbe();
       } else {
         // No files yet (e.g. magnet link), keep loading spinner active
         setPlayerLoading(true);
@@ -1305,8 +1322,19 @@ export default function App() {
               // Probe in the background so native sources stay direct-play and
               // only genuinely unsupported codecs switch to server transcoding.
               const magnetProbeUrl = buildTorrentProbeUrl(mergedInfo.infoHash, targetIndex);
-              fetchWithTunnel(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(magnetProbeUrl)}`)
-                .then(res => { if (res.ok) return res.json(); throw new Error(`HTTP ${res.status}`); })
+              const runMagnetProbe = async () => {
+                let waitCount = 0;
+                while (!backendUrl && waitCount < 40) {
+                  await new Promise(r => setTimeout(r, 100));
+                  waitCount++;
+                }
+                const base = backendUrl.trim().replace(/\/$/, '');
+                if (!base) return;
+                const res = await fetchWithTunnel(`${base}/api/probe?url=${encodeURIComponent(magnetProbeUrl)}`);
+                if (res.ok) return res.json();
+                throw new Error(`HTTP ${res.status}`);
+              };
+              runMagnetProbe()
                 .then(meta => {
                   logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
                   const d = Number(meta.duration);
