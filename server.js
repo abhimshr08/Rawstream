@@ -945,12 +945,11 @@ Genießen Sie den Film!`;
 
     setTimeout(() => {
       if (!torrent.ready) {
-        console.log('[TorrentManager] Metadata timeout after 300s.');
-        if (torrent.infoHash) activeTorrents.delete(torrent.infoHash.toLowerCase());
-        torrent.destroy({ destroyStore: true });
-        reject(new Error('Metadata resolution timeout (no peers or slow connection)'));
+        console.log('[TorrentManager] Metadata timeout after 30s — leaving torrent in background add so client can retry.');
+        // Do NOT reject or destroy: let WebTorrent keep trying in the background.
+        // The client polls /api/torrent/status and retries /api/torrent/stream.
       }
-    }, 300000); // 300 seconds (5 minutes) — generous time for cloud containers behind strict firewalls to bootstrap peers
+    }, 30000); // 30 seconds — fail fast so Cloudflare doesn't return 524; background add continues
   });
   })();
 
@@ -2365,11 +2364,15 @@ app.get('/api/stream', async (req, res) => {
       // the reason playback stalls. Modern browsers (incl. macOS Chrome/Safari)
       // decode HEVC/H.264 via platform decoders, so copy + remux is the fix.
       // Only re-encode codecs no browser can decode at all.
+      // BUT: HEVC Main 10 (10-bit) is NOT supported by browsers - must transcode.
       const hardUnsupported = ['vc1', 'mpeg2video', 'theora'];
-      const canRemux = !hardUnsupported.includes(sourceVideoCodec);
       const isHevc = sourceVideoCodec === 'hevc' || sourceVideoCodec === 'h265';
+      const isHevc10bit = isHevc && (req.query.pix_fmt?.includes('10') || req.query.profile?.includes('main 10') || sourceVideoCodec === 'hevc');
+      // Since we can't easily detect 10-bit from query params, default HEVC to transcode for safety
+      // because most torrent HEVC is Main 10 (10-bit) which browsers can't play
+      const canRemux = !hardUnsupported.includes(sourceVideoCodec) && !isHevc;
       vopts = canRemux
-        ? ['-c:v', 'copy', ...(isHevc ? ['-tag:v', 'hvc1'] : [])]
+        ? ['-c:v', 'copy']
         : ['-c:v', 'libx264', '-preset', 'ultrafast', '-profile:v', 'high', '-level:v', '4.1', '-crf', '23', '-pix_fmt', 'yuv420p', '-g', '24', '-sc_threshold', '0'];
     } else if (canCopyVideo) {
       // Source is already a browser-compatible codec (h264/vp8/vp9/av1) — just remux, don't re-encode.
@@ -2656,28 +2659,38 @@ app.all('/api/torrent/info', async (req, res) => {
       return;
     }
 
-    const torrent = await addTorrent(torrentSource);
-    const files = torrent.files.map((file, idx) => ({
-      name: file.name,
-      path: file.path,
-      length: file.length,
-      index: idx
-    }));
+    const requestedHashLower = requestedHash ? requestedHash.toLowerCase() : null;
+    const existing = requestedHashLower ? activeTorrents.get(requestedHashLower) : null;
 
-    const payload = {
-      name: torrent.name,
-      infoHash: torrent.infoHash,
-      duration: 0,
-      files,
-      // Diagnostic: where the piece metadata came from and how long it took.
-      metaSource: torrent._rawstreamMeta?.source || 'p2p',
-      metaMs: torrent._rawstreamMeta?.ms ?? null
-    };
+    if (existing && existing.torrent.ready) {
+      const torrent = existing.torrent;
+      const files = torrent.files.map((file, idx) => ({
+        name: file.name,
+        path: file.path,
+        length: file.length,
+        index: idx
+      }));
+      const payload = {
+        name: torrent.name,
+        infoHash: torrent.infoHash,
+        duration: 0,
+        files,
+        metaSource: torrent._rawstreamMeta?.source || 'p2p',
+        metaMs: torrent._rawstreamMeta?.ms ?? null
+      };
+      saveTorrentMeta(torrent.infoHash, payload);
+      res.json(payload);
+      return;
+    }
 
-    // Persist the file list right away so the next load is instant. Duration is
-    // filled in later by /api/probe (which the player already calls) and cached.
-    saveTorrentMeta(torrent.infoHash, payload);
-    res.json(payload);
+    // Not cached and not already being added — start background add and tell
+    // the client to poll /api/torrent/status and retry.
+    if (requestedHashLower && !pendingTorrentAdds.has(requestedHashLower)) {
+      void addTorrent(torrentSource).catch(() => {
+        // Background add may fail; client will retry on next info request.
+      });
+    }
+    res.status(202).json({ status: 'adding', infoHash: requestedHashLower });
   } catch (err) {
     console.error('[TorrentInfo Error]', err.message);
     res.status(500).json({ error: err.message });
@@ -2866,7 +2879,42 @@ app.get('/api/torrent/stream', async (req, res) => {
   console.log('[TorrentStream] Request:', { infoHash, fileIndex: idx });
 
   try {
-    const torrent = await addTorrent(infoHash);
+    const hash = infoHash.toLowerCase();
+    const isFfmpeg = req.headers['x-rawstream-ffmpeg'] === '1';
+    const isProbe = req.headers['x-rawstream-probe'] === '1';
+    let entry = activeTorrents.get(hash);
+    let torrent = entry?.torrent;
+
+    if (!torrent || !torrent.ready) {
+      // Torrent not active or not yet ready.
+      if (!pendingTorrentAdds.has(hash)) {
+        void addTorrent(infoHash).catch(() => {
+          // Background add may fail; client will retry on next stream request.
+        });
+      }
+
+      // FFmpeg/ffprobe cannot handle a 202 JSON response — they need actual
+      // video data. Wait for the torrent to become ready (bounded timeout so
+      // we don't block forever on a dead swarm). Browser clients get 202 and
+      // retry via /api/torrent/status polling.
+      if (isFfmpeg || isProbe) {
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 30000) {
+          await new Promise((r) => setTimeout(r, 500));
+          entry = activeTorrents.get(hash);
+          torrent = entry?.torrent;
+          if (torrent && torrent.ready) break;
+        }
+        if (!torrent || !torrent.ready) {
+          res.status(503).send('Torrent not ready — no peers or metadata timeout');
+          return;
+        }
+      } else {
+        res.status(202).json({ status: 'adding', infoHash: hash });
+        return;
+      }
+    }
+
     const file = torrent.files[idx];
     if (!file) {
       console.error('[TorrentStream] File not found:', { infoHash, idx, files: torrent.files.map((f, i) => ({ i, name: f.name })) });
@@ -2879,7 +2927,7 @@ app.get('/api/torrent/stream', async (req, res) => {
     // even though the client only asked for a small range. The bounded sliding
     // window below selects only the pieces actually needed.
 
-    const entry = activeTorrents.get(infoHash.toLowerCase());
+    entry = activeTorrents.get(hash);
     if (entry) entry.lastAccessed = Date.now();
 
     // We rely on file.createReadStream() below to automatically select and download
@@ -2916,8 +2964,6 @@ app.get('/api/torrent/stream', async (req, res) => {
     // chunk as they play. FFmpeg/ffprobe (tagged with a custom header) need a
     // continuous stream, so they keep the full range but get a bounded sliding
     // download window instead.
-    const isFfmpeg = req.headers['x-rawstream-ffmpeg'] === '1';
-    const isProbe = req.headers['x-rawstream-probe'] === '1';
     const MAX_BROWSER_CHUNK = 32 * 1024 * 1024; // 32MB per browser response
     const LOOKAHEAD_BYTES = 64 * 1024 * 1024;   // keep ~64MB queued ahead
     // ffprobe is advisory (codecs/duration): it must never out-prioritise the

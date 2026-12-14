@@ -77,6 +77,10 @@ function resolveBackendUrl() {
     // backend address in Settings or via ?api=https://... . Returning '' means
     // same-origin, which will fail on GitHub Pages until the user configures it.
     return '';
+    // Quick tunnels get a new hostname whenever cloudflared restarts. Update
+    // this constant (and ALLOWED_MEDIA_HOSTS in server.js) after a restart, or
+    // point a device at a specific backend with `?api=https://...`.
+    return 'https://complex-scholars-how-journals.trycloudflare.com';
   }
 
   // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.
@@ -1028,6 +1032,11 @@ export default function App() {
         signal: controller.signal
       });
 
+      if (response.status === 202) {
+        const payload = await response.json().catch(() => null);
+        return { status: 'adding', infoHash: payload?.infoHash };
+      }
+
       if (!response.ok) {
         const payload = await response.json().catch(() => null);
         throw new Error(payload?.error || `Torrent metadata request failed (${response.status})`);
@@ -1044,6 +1053,37 @@ export default function App() {
     } finally {
       clearTimeout(timeout);
     }
+  };
+
+  // Poll the backend until the torrent metadata is resolved (piece count > 0),
+  // then retry fetchTorrentInfo. Returns the resolved info or null on timeout.
+  const waitForTorrentReady = async (infoHash, maxWaitMs = 120000) => {
+    const start = Date.now();
+    const interval = 3000;
+    while (Date.now() - start < maxWaitMs) {
+      try {
+        const res = await fetchWithTunnel(`${apiBaseUrl}/api/torrent/status?infoHash=${encodeURIComponent(infoHash)}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.pieceCount && data.pieceCount > 0) {
+            // Metadata resolved — retry info endpoint for full payload
+            return await fetchTorrentInfo(
+              `magnet:?xt=urn:btih:${infoHash}`,
+              10000
+            );
+          }
+          if (data.status === 'error') {
+            logDebug(`[Torrent] Torrent error: ${data.error}`);
+            return null;
+          }
+        }
+      } catch (e) {
+        logDebug(`[Torrent] Status poll error: ${e.message}`);
+      }
+      await new Promise((r) => setTimeout(r, interval));
+    }
+    logDebug('[Torrent] Timed out waiting for torrent metadata.');
+    return null;
   };
 
   const findPreferredTorrentFile = (files) => {
@@ -1173,6 +1213,18 @@ export default function App() {
 
       if ((!initialInfo.files || initialInfo.files.length === 0) && magnetUri) {
         fetchTorrentInfo(magnetUri, 40000).then(async (backendInfo) => {
+          if (backendInfo && backendInfo.status === 'adding') {
+            // Backend is resolving metadata in the background — poll until ready.
+            logDebug(`[Torrent] Backend adding torrent ${backendInfo.infoHash}, waiting for metadata...`);
+            setPlayerLoaderMessage('Resolving torrent metadata (finding peers)...');
+            const resolved = await waitForTorrentReady(backendInfo.infoHash, 180000);
+            if (resolved && resolved.infoHash === initialInfo.infoHash) {
+              backendInfo = resolved;
+            } else {
+              backendInfo = null;
+            }
+          }
+
           if (backendInfo && backendInfo.infoHash === initialInfo.infoHash) {
             const mergedInfo = {
               ...initialInfo,

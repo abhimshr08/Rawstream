@@ -335,3 +335,4 @@ Source cloud links must be shared publicly for RawStream to pull their streams.
 | <kbd>M</kbd> | Mute / Unmute audio |
 | <kbd>F</kbd> | Toggle Fullscreen |
 | <kbd>T</kbd> | Toggle Theater Mode |
+ 
