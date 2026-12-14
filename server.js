@@ -1296,13 +1296,15 @@ const CORS_ORIGINS = new Set([
   ...(process.env.FRONTEND_URL ? [process.env.FRONTEND_URL.replace(/\/$/, '')] : []),
   // ngrok free tier tunnels (ephemeral subdomains)
   'https://*.ngrok-free.dev',
-  'https://*.ngrok.io'
+  'https://*.ngrok.io',
+  // Tailscale Serve HTTPS origins inside your tailnet.
+  'https://*.ts.net'
 ]);
 
 function isAllowedOrigin(origin) {
   if (!origin) return false;
   if (CORS_ORIGINS.has(origin)) return true;
-  // Wildcard subdomain matching for ngrok tunnels
+  // Wildcard subdomain matching for ngrok and Tailscale origins.
   for (const allowed of CORS_ORIGINS) {
     if (allowed.includes('*')) {
       const pattern = allowed.replace(/\*/g, '([^.]+)');
@@ -1318,6 +1320,8 @@ function isAllowedOrigin(origin) {
     }
     // The project Pages host (repo may be renamed without breaking CORS).
     if (u.protocol === 'https:' && u.hostname === 'abhimshr08.github.io') return true;
+    // Any Tailscale Serve HTTPS origin (belt and suspenders for the wildcard).
+    if (u.protocol === 'https:' && u.hostname.endsWith('.ts.net')) return true;
   } catch { /* malformed Origin */ }
   return false;
 }
@@ -1330,7 +1334,7 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, PATCH, DELETE');
-  res.setHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Authorization,x-auth-token,ngrok-skip-browser-warning');
+  res.setHeader('Access-Control-Allow-Headers', 'X-Requested-With,Content-Type,Authorization,x-auth-token,ngrok-skip-browser-warning,Range,Content-Range,Accept-Ranges');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -1371,7 +1375,7 @@ const ALLOWED_MEDIA_HOSTS = [
   process.env.RAILWAY_PUBLIC_DOMAIN,
   // Current Cloudflare quick tunnel used by the GitHub Pages frontend. Update
   // this when the tunnel hostname changes.
-  'complex-scholars-how-journals.trycloudflare.com'
+  'pond-makeup-truth-emissions.trycloudflare.com'
 ].map(h => (h || '').trim().toLowerCase()).filter(Boolean);
 const LOOPBACK_ALLOWED_PATHS = ['/api/torrent/stream', '/api/gdrive-stream'];
 const FFMPEG_PROTOCOLS = 'http,https,tcp,tls,crypto';
@@ -3077,11 +3081,17 @@ app.get('/api/torrent/stream', async (req, res) => {
     // Transcoding on Cloudflare free tier times out (60s limit) for large files.
     if (moovEndPiece != null && start === 0) {
       console.log('[TorrentStream] Non-faststart MP4 detected — serving directly (browser will fetch moov from end via range requests)');
-      // Select the moov end piece at high priority so browser can fetch it quickly
+      // Prioritize a window around the moov atom piece. The moov atom may span a
+      // piece boundary and the piece calculation can be off by one, so a small
+      // window improves the chance the moov data is available quickly for
+      // playback to start without waiting for the whole tail.
       try {
-        torrent.select(moovEndPiece, moovEndPiece, priorityHigh);
+        const moovWindowStart = Math.max(0, moovEndPiece - 2);
+        const moovWindowEnd = Math.min(lastPiece, moovEndPiece + 2);
+        torrent.select(moovWindowStart, moovWindowEnd, priorityHigh);
+        console.log(`[TorrentStream] Prioritized moov window pieces ${moovWindowStart}-${moovWindowEnd} for non-faststart MP4`);
       } catch (err) {
-        console.error('[TorrentStream] Failed to select moov end piece:', err.message);
+        console.error('[TorrentStream] Failed to select moov window:', err.message);
       }
       // Continue to serve the file directly below
     }

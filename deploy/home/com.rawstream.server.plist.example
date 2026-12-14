@@ -3,13 +3,18 @@
 <!--
   Optional: keep RawStream running after logout/reboot on macOS.
 
-  1. Replace __USER__ and __REPO__ with absolute paths.
-     Example: /Users/abhishekmishra/Documents/Rawstream
+  1. Replace __REPO__ with an absolute path.
+     Example: /Users/abhishekmishra/Rawstream
   2. Add the directory that contains yt-dlp to PATH (run `which yt-dlp`).
-  3. cp this file to ~/Library/LaunchAgents/com.rawstream.server.plist
-  4. launchctl load -w ~/Library/LaunchAgents/com.rawstream.server.plist
-  5. Check logs: tail -f /tmp/rawstream.out.log /tmp/rawstream.err.log
+  3. Install Tailscale and log in:
+     brew install --cask tailscale   &&   tailscale up
+  4. cp this file to ~/Library/LaunchAgents/com.rawstream.server.plist
+  5. launchctl load -w ~/Library/LaunchAgents/com.rawstream.server.plist
+  6. Check logs: tail -f /tmp/rawstream.out.log /tmp/rawstream.err.log
   Stop: launchctl unload -w ~/Library/LaunchAgents/com.rawstream.server.plist
+
+  caffeinate -s keeps the Mac awake while the server runs (idle sleep
+  prevention). Remove it if you prefer the Mac to sleep when idle.
 -->
 <plist version="1.0">
 <dict>
@@ -18,6 +23,8 @@
 
   <key>ProgramArguments</key>
   <array>
+    <string>/usr/bin/caffeinate</string>
+    <string>-s</string>
     <string>/bin/bash</string>
     <string>__REPO__/deploy/home/start.sh</string>
   </array>

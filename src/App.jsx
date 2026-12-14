@@ -47,6 +47,7 @@ const isStaticHost = typeof window !== 'undefined' && (
 // The override is remembered in localStorage for that origin, so a TV only has
 // to be pointed at it once.
 const BACKEND_OVERRIDE_KEY = 'rawstream_backend_url';
+const SERVER_ADDRESS_KEY = 'rawstream_server_address';
 
 function resolveBackendUrl() {
   const hostname = window.location.hostname;
@@ -64,11 +65,18 @@ function resolveBackendUrl() {
     }
     const stored = window.localStorage.getItem(BACKEND_OVERRIDE_KEY);
     if (stored) return stored.replace(/\/+$/, '');
+    // Also check the manually-set server address from Settings.
+    const serverAddr = window.localStorage.getItem(SERVER_ADDRESS_KEY);
+    if (serverAddr) return serverAddr.replace(/\/+$/, '');
   } catch (e) {
     /* localStorage can throw in private mode; fall through to defaults */
   }
 
   if (isStaticHost) {
+    // No default quick tunnel anymore. On GitHub Pages the user must set the
+    // backend address in Settings or via ?api=https://... . Returning '' means
+    // same-origin, which will fail on GitHub Pages until the user configures it.
+    return '';
     // Quick tunnels get a new hostname whenever cloudflared restarts. Update
     // this constant (and ALLOWED_MEDIA_HOSTS in server.js) after a restart, or
     // point a device at a specific backend with `?api=https://...`.
@@ -95,9 +103,19 @@ export default function App() {
   const [showAuth, setShowAuth] = useState(!session.token);
 
   // Backend URL Config State (Default dynamic resolution)
-  const [backendUrl] = useState(resolveBackendUrl);
+  const [backendUrl, setBackendUrl] = useState(resolveBackendUrl);
 
   const apiBaseUrl = backendUrl.trim().replace(/\/$/, '');
+
+  // Server address settings (manual override entered in Settings)
+  const [serverAddressInput, setServerAddressInput] = useState(() => {
+    try {
+      return localStorage.getItem(SERVER_ADDRESS_KEY) || '';
+    } catch { return ''; }
+  });
+  const [connectionTesting, setConnectionTesting] = useState(false);
+  const [connectionTestResult, setConnectionTestResult] = useState(null); // 'ok' | 'fail'
+  const [connectionTestError, setConnectionTestError] = useState('');
 
   // Helper to add tunnel browser warning bypass headers
   const fetchWithTunnel = (url, options = {}) => {
@@ -107,6 +125,81 @@ export default function App() {
     }
     // Cloudflare tunnels don't need special headers
     return fetch(url, { ...options, headers });
+  };
+
+  // Validate a server address URL (must be https or http, well-formed).
+  const validateServerUrl = (url) => {
+    const trimmed = url.trim();
+    if (!trimmed) return { valid: true, error: '' }; // empty is allowed (use default)
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+        return { valid: false, error: 'URL must start with http:// or https://' };
+      }
+      if (!u.hostname) return { valid: false, error: 'Invalid URL: missing host' };
+      return { valid: true, error: '' };
+    } catch {
+      return { valid: false, error: 'Invalid URL format' };
+    }
+  };
+
+  // Test connection to a server address by calling /api/health with a short timeout.
+  const testConnection = async (url) => {
+    const trimmed = url.trim().replace(/\/+$/, '');
+    if (!trimmed) {
+      setConnectionTestResult('fail');
+      setConnectionTestError('Enter a server address first.');
+      return;
+    }
+    setConnectionTesting(true);
+    setConnectionTestResult(null);
+    setConnectionTestError('');
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const res = await fetch(`${trimmed}/api/health`, {
+        signal: controller.signal,
+        headers: { 'ngrok-skip-browser-warning': 'true' }
+      });
+      clearTimeout(timeoutId);
+      if (res.ok) {
+        setConnectionTestResult('ok');
+        setConnectionTestError('');
+        addToast('Server reachable ✅', 'success');
+      } else {
+        setConnectionTestResult('fail');
+        setConnectionTestError(`Server responded with HTTP ${res.status}`);
+        addToast('Server test failed', 'error');
+      }
+    } catch (e) {
+      setConnectionTestResult('fail');
+      if (e.name === 'AbortError') {
+        setConnectionTestError('Connection timed out (8s). Is the server running?');
+      } else {
+        setConnectionTestError(e.message || 'Connection failed');
+      }
+      addToast('Cannot reach server', 'error');
+    } finally {
+      setConnectionTesting(false);
+    }
+  };
+
+  const saveServerAddress = async (url) => {
+    const trimmed = url.trim().replace(/\/+$/, '');
+    const validation = validateServerUrl(trimmed);
+    if (!validation.valid) {
+      addToast(validation.error, 'error');
+      return false;
+    }
+    try {
+      localStorage.setItem(SERVER_ADDRESS_KEY, trimmed);
+    } catch (e) {
+      // localStorage may be unavailable in private mode; still apply in memory.
+    }
+    setBackendUrl(trimmed || resolveBackendUrl());
+    setServerAddressInput(trimmed);
+    addToast(trimmed ? 'Server address saved' : 'Server address cleared (using default)', 'success');
+    return true;
   };
 
   const [isOfflineMode, setIsOfflineMode] = useState(() => {
@@ -1460,6 +1553,63 @@ export default function App() {
         </div>
       </header>
 
+      {/* Friendly failure when the backend can't be reached */}
+      {!isOfflineMode && apiBaseUrl && backendReachable === false && (
+        <div className="glass-panel" style={{
+          background: 'rgba(239, 68, 68, 0.1)',
+          border: '1px solid rgba(239, 68, 68, 0.3)',
+          borderRadius: '8px',
+          padding: '1.5rem',
+          margin: '1rem',
+          color: '#1a1a1a'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '1rem' }}>
+            <span style={{ fontSize: '1.5rem' }}>⚠️</span>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: '600' }}>Can't reach the server</h3>
+              <p style={{ margin: '0.25rem 0 0 0', fontSize: '0.85rem', color: 'var(--muted)' }}>
+                Check that Tailscale is connected on this device, or try Browser P2P.
+              </p>
+            </div>
+          </div>
+          <p style={{ margin: '0 0 1rem 0', fontSize: '0.85rem', color: 'var(--muted)' }}>
+            Backend: <code style={{ color: 'var(--accent-primary)' }}>{apiBaseUrl}</code>
+          </p>
+          <button
+            onClick={() => {
+              setBackendReachable(null);
+              void (async () => {
+                try {
+                  const res = await fetchWithTunnel(`${apiBaseUrl}/api/config`);
+                  if (res.ok) {
+                    setBackendReachable(true);
+                    addToast('Server reachable ✅', 'success');
+                  } else {
+                    setBackendReachable(false);
+                    addToast('Still unreachable', 'error');
+                  }
+                } catch {
+                  setBackendReachable(false);
+                  addToast('Still unreachable', 'error');
+                }
+              })();
+            }}
+            style={{
+              background: 'var(--accent-primary)',
+              border: 'none',
+              borderRadius: '6px',
+              padding: '0.5rem 1rem',
+              color: '#ffffff',
+              fontSize: '0.85rem',
+              fontWeight: '500',
+              cursor: 'pointer'
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Main Content Layout */}
       <div className={`main-layout ${showHistory ? '' : 'sidebar-collapsed'}`}>
         <main className="player-panel">
@@ -1615,6 +1765,75 @@ export default function App() {
             />
             <p style={{ fontSize: '0.72rem', color: 'var(--muted)', margin: '0.25rem 0 0 0', lineHeight: '1.4' }}>
               Configure a Google OAuth Client ID to bypass download quotas on private Google Drive files. The client ID is stored locally in your browser.
+            </p>
+          </div>
+
+          <div className="auth-input-group" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', background: 'var(--paper)', padding: '0.75rem', borderRadius: '6px', border: '1px solid var(--line)' }}>
+            <label htmlFor="settings-server-address" style={{ fontSize: '0.85rem', color: 'var(--muted)', fontWeight: '500' }}>Server address</label>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <input
+                id="settings-server-address"
+                placeholder="https://&lt;machine&gt;.&lt;tailnet&gt;.ts.net"
+                defaultValue={serverAddressInput}
+                onChange={(e) => setServerAddressInput(e.target.value.trim())}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  borderRadius: '4px',
+                  padding: '0.4rem 0.6rem',
+                  color: '#1a1a1a',
+                  fontSize: '0.85rem',
+                  flex: 1,
+                  boxSizing: 'border-box'
+                }}
+              />
+              <button
+                onClick={() => void saveServerAddress(serverAddressInput)}
+                disabled={connectionTesting}
+                style={{
+                  background: 'var(--accent-primary)',
+                  border: 'none',
+                  borderRadius: '4px',
+                  padding: '0.4rem 0.8rem',
+                  color: '#ffffff',
+                  fontSize: '0.85rem',
+                  cursor: connectionTesting ? 'not-allowed' : 'pointer',
+                  fontWeight: '500'
+                }}
+              >
+                {connectionTesting ? 'Testing…' : 'Save'}
+              </button>
+            </div>
+            <button
+              onClick={() => void testConnection(serverAddressInput || apiBaseUrl)}
+              disabled={connectionTesting || (!serverAddressInput && !apiBaseUrl)}
+              style={{
+                background: 'transparent',
+                border: '1px solid var(--line)',
+                borderRadius: '4px',
+                padding: '0.4rem 0.8rem',
+                color: '#1a1a1a',
+                fontSize: '0.75rem',
+                cursor: connectionTesting ? 'not-allowed' : 'pointer',
+                fontWeight: '500'
+              }}
+            >
+              {connectionTesting ? 'Testing…' : 'Test connection'}
+            </button>
+            {connectionTestResult === 'ok' && (
+              <p style={{ fontSize: '0.72rem', color: 'var(--accent-secondary)', margin: '0.25rem 0 0 0', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <span style={{ fontSize: '1rem' }}>✅</span> Server reachable
+              </p>
+            )}
+            {connectionTestResult === 'fail' && connectionTestError && (
+              <p style={{ fontSize: '0.72rem', color: '#ef4444', margin: '0.25rem 0 0 0', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <span style={{ fontSize: '1rem' }}>❌</span> {connectionTestError}
+              </p>
+            )}
+            <p style={{ fontSize: '0.72rem', color: 'var(--muted)', margin: '0.25rem 0 0 0', lineHeight: '1.4' }}>
+              Backend URL for the GitHub Pages frontend. Use your Tailscale Serve
+              URL (e.g. https://&lt;machine&gt;.&lt;tailnet&gt;.ts.net) or leave blank for
+              same-origin. Stored locally in your browser.
             </p>
           </div>
 

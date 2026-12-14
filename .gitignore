@@ -22,3 +22,7 @@ test_subs.srt
 # Data directory (user data, sessions, transcode cache)
 data/
 scratch/
+
+# Tunnel state (ephemeral, regenerated on restart)
+.current-tunnel-url
+cookies.txt
