@@ -63,13 +63,25 @@ function resolveBackendUrl() {
       }
     }
     const stored = window.localStorage.getItem(BACKEND_OVERRIDE_KEY);
-    if (stored) return stored.replace(/\/+$/, '');
+    if (stored) {
+      try {
+        const parsed = new URL(stored);
+        if (parsed.hostname.endsWith('trycloudflare.com')) {
+          window.localStorage.removeItem(BACKEND_OVERRIDE_KEY);
+        } else {
+          return stored.replace(/\/+$/, '');
+        }
+      } catch (e) {
+        // Not a valid URL; return as-is
+        return stored.replace(/\/+$/, '');
+      }
+    }
   } catch (e) {
     /* localStorage can throw in private mode; fall through to defaults */
   }
 
   if (isStaticHost) {
-    return 'https://periodic-comments-heaven-soma.trycloudflare.com';
+    return 'https://abhisheks-macbook-air.tail01d1f3.ts.net';
   }
 
   // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.
