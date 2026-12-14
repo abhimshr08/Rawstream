@@ -37,7 +37,7 @@ jobs:
       - name: Debug source
         run: |
           echo "=== App.jsx resolveBackendUrl ==="
-          grep -A 20 "if (isStaticHost)" src/App.jsx
+          grep -A 20 "isStaticHost()" src/App.jsx
           echo "=== End ==="
 
       - name: Clear Vite cache
