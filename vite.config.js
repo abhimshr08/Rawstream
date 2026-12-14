@@ -31,6 +31,19 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    emptyOutDir: true
+    emptyOutDir: true,
+    // Use terser instead of esbuild to avoid platform-specific minifier bugs
+    minify: 'terser',
+    terserOptions: {
+      compress: {
+        // Keep the Tailscale URL constant
+        keep_fargs: true,
+        pure_getters: false
+      },
+      mangle: {
+        // Don't mangle the __TAILSCALE_URL__ constant
+        reserved: ['__TAILSCALE_URL__']
+      }
+    }
   }
 });
