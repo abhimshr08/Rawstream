@@ -37,7 +37,7 @@ jobs:
       - name: Debug source
         run: |
           echo "=== App.jsx resolveBackendUrl ==="
-          grep -A 10 "isStaticHost" src/App.jsx | head -15
+          grep -A 20 "if (isStaticHost)" src/App.jsx
           echo "=== End ==="
 
       - name: Build
