@@ -945,12 +945,11 @@ Genießen Sie den Film!`;
 
     setTimeout(() => {
       if (!torrent.ready) {
-        console.log('[TorrentManager] Metadata timeout after 300s.');
-        if (torrent.infoHash) activeTorrents.delete(torrent.infoHash.toLowerCase());
-        torrent.destroy({ destroyStore: true });
-        reject(new Error('Metadata resolution timeout (no peers or slow connection)'));
+        console.log('[TorrentManager] Metadata timeout after 30s — leaving torrent in background add so client can retry.');
+        // Do NOT reject or destroy: let WebTorrent keep trying in the background.
+        // The client polls /api/torrent/status and retries /api/torrent/stream.
       }
-    }, 300000); // 300 seconds (5 minutes) — generous time for cloud containers behind strict firewalls to bootstrap peers
+    }, 30000); // 30 seconds — fail fast so Cloudflare doesn't return 524; background add continues
   });
   })();
 
@@ -2656,28 +2655,38 @@ app.all('/api/torrent/info', async (req, res) => {
       return;
     }
 
-    const torrent = await addTorrent(torrentSource);
-    const files = torrent.files.map((file, idx) => ({
-      name: file.name,
-      path: file.path,
-      length: file.length,
-      index: idx
-    }));
+    const requestedHashLower = requestedHash ? requestedHash.toLowerCase() : null;
+    const existing = requestedHashLower ? activeTorrents.get(requestedHashLower) : null;
 
-    const payload = {
-      name: torrent.name,
-      infoHash: torrent.infoHash,
-      duration: 0,
-      files,
-      // Diagnostic: where the piece metadata came from and how long it took.
-      metaSource: torrent._rawstreamMeta?.source || 'p2p',
-      metaMs: torrent._rawstreamMeta?.ms ?? null
-    };
+    if (existing && existing.torrent.ready) {
+      const torrent = existing.torrent;
+      const files = torrent.files.map((file, idx) => ({
+        name: file.name,
+        path: file.path,
+        length: file.length,
+        index: idx
+      }));
+      const payload = {
+        name: torrent.name,
+        infoHash: torrent.infoHash,
+        duration: 0,
+        files,
+        metaSource: torrent._rawstreamMeta?.source || 'p2p',
+        metaMs: torrent._rawstreamMeta?.ms ?? null
+      };
+      saveTorrentMeta(torrent.infoHash, payload);
+      res.json(payload);
+      return;
+    }
 
-    // Persist the file list right away so the next load is instant. Duration is
-    // filled in later by /api/probe (which the player already calls) and cached.
-    saveTorrentMeta(torrent.infoHash, payload);
-    res.json(payload);
+    // Not cached and not already being added — start background add and tell
+    // the client to poll /api/torrent/status and retry.
+    if (requestedHashLower && !pendingTorrentAdds.has(requestedHashLower)) {
+      void addTorrent(torrentSource).catch(() => {
+        // Background add may fail; client will retry on next info request.
+      });
+    }
+    res.status(202).json({ status: 'adding', infoHash: requestedHashLower });
   } catch (err) {
     console.error('[TorrentInfo Error]', err.message);
     res.status(500).json({ error: err.message });
@@ -2866,7 +2875,22 @@ app.get('/api/torrent/stream', async (req, res) => {
   console.log('[TorrentStream] Request:', { infoHash, fileIndex: idx });
 
   try {
-    const torrent = await addTorrent(infoHash);
+    const hash = infoHash.toLowerCase();
+    let entry = activeTorrents.get(hash);
+    let torrent = entry?.torrent;
+
+    if (!torrent || !torrent.ready) {
+      // Torrent not active or not yet ready — start adding in the background
+      // (client polls /api/torrent/status and retries /api/torrent/stream).
+      if (!pendingTorrentAdds.has(hash)) {
+        void addTorrent(infoHash).catch(() => {
+          // Background add may fail; client will retry on next stream request.
+        });
+      }
+      res.status(202).json({ status: 'adding', infoHash: hash });
+      return;
+    }
+
     const file = torrent.files[idx];
     if (!file) {
       console.error('[TorrentStream] File not found:', { infoHash, idx, files: torrent.files.map((f, i) => ({ i, name: f.name })) });
@@ -2879,7 +2903,7 @@ app.get('/api/torrent/stream', async (req, res) => {
     // even though the client only asked for a small range. The bounded sliding
     // window below selects only the pieces actually needed.
 
-    const entry = activeTorrents.get(infoHash.toLowerCase());
+    entry = activeTorrents.get(hash);
     if (entry) entry.lastAccessed = Date.now();
 
     // We rely on file.createReadStream() below to automatically select and download
