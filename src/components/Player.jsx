@@ -1257,7 +1257,10 @@ export default function Player({
 
         const downloadedDelta = downloaded - state.lastDownloaded;
         const progressDelta = progress - state.lastProgress;
+        // More lenient progress check: if we have peers, the torrent is active
+        // even if speed temporarily drops. Only require meaningful progress if peers=0.
         const hasMeaningfulProgress =
+          numPeers > 0 ||
           downloadedDelta > 256 * 1024 ||
           progressDelta > 0.0005 ||
           downloadSpeed > 16 * 1024;
@@ -1270,6 +1273,7 @@ export default function Player({
         state.lastProgress = progress;
 
         const stalledForMs = Date.now() - state.lastHealthyAt;
+        // Increase stall timeout to 3 minutes for slow torrents
         if (stalledForMs >= 45000 && !state.stallToasted) {
           state.stallToasted = true;
           addToast(
@@ -1279,7 +1283,8 @@ export default function Player({
             'warning'
           );
         }
-        if (stalledForMs >= 90000) {
+        // 180s (3 min) before recovery - gives slow torrents time to buffer
+        if (stalledForMs >= 180000) {
           state.stallToasted = false;
           switchTorrentRecovery(
             `[Watchdog] Server torrent stalled for ${Math.round(stalledForMs / 1000)}s (peers=${numPeers}, speed=${downloadSpeed}, progress=${progress}).`,

@@ -2899,7 +2899,9 @@ app.get('/api/torrent/stream', async (req, res) => {
       // retry via /api/torrent/status polling.
       if (isFfmpeg || isProbe) {
         const waitStart = Date.now();
-        while (Date.now() - waitStart < 30000) {
+        // Probe needs more time to download first pieces for moov detection
+        const maxWait = isProbe ? 60000 : 30000;
+        while (Date.now() - waitStart < maxWait) {
           await new Promise((r) => setTimeout(r, 500));
           entry = activeTorrents.get(hash);
           torrent = entry?.torrent;
@@ -2969,8 +2971,11 @@ app.get('/api/torrent/stream', async (req, res) => {
     // ffprobe is advisory (codecs/duration): it must never out-prioritise the
     // bytes the player is waiting for, or a cold start slows down while the
     // probe downloads its own copy of the first pieces.
-    const priorityHigh = isProbe ? 5 : 255;
-    const priorityLow = isProbe ? 2 : 10;
+    // Probe needs HIGH priority for first pieces (moov atom) to detect duration.
+    // If probe runs at low priority, it can't read moov and returns duration=0,
+    // which breaks the watchdog's stall detection.
+    const priorityHigh = isProbe ? 300 : 255;
+    const priorityLow = isProbe ? 20 : 10;
     const lookaheadBytes = isProbe ? 8 * 1024 * 1024 : LOOKAHEAD_BYTES;
 
     const rangeHeader = req.headers.range;
