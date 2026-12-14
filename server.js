@@ -1372,7 +1372,7 @@ const ALLOWED_MEDIA_HOSTS = [
   process.env.RAILWAY_PUBLIC_DOMAIN,
   // Current Cloudflare quick tunnel used by the GitHub Pages frontend. Update
   // this when the tunnel hostname changes.
-  'pond-makeup-truth-emissions.trycloudflare.com'
+  'complex-scholars-how-journals.trycloudflare.com'
 ].map(h => (h || '').trim().toLowerCase()).filter(Boolean);
 const LOOPBACK_ALLOWED_PATHS = ['/api/torrent/stream', '/api/gdrive-stream'];
 const FFMPEG_PROTOCOLS = 'http,https,tcp,tls,crypto';
