@@ -3031,11 +3031,17 @@ app.get('/api/torrent/stream', async (req, res) => {
     // Transcoding on Cloudflare free tier times out (60s limit) for large files.
     if (moovEndPiece != null && start === 0) {
       console.log('[TorrentStream] Non-faststart MP4 detected — serving directly (browser will fetch moov from end via range requests)');
-      // Select the moov end piece at high priority so browser can fetch it quickly
+      // Prioritize a window around the moov atom piece. The moov atom may span a
+      // piece boundary and the piece calculation can be off by one, so a small
+      // window improves the chance the moov data is available quickly for
+      // playback to start without waiting for the whole tail.
       try {
-        torrent.select(moovEndPiece, moovEndPiece, priorityHigh);
+        const moovWindowStart = Math.max(0, moovEndPiece - 2);
+        const moovWindowEnd = Math.min(lastPiece, moovEndPiece + 2);
+        torrent.select(moovWindowStart, moovWindowEnd, priorityHigh);
+        console.log(`[TorrentStream] Prioritized moov window pieces ${moovWindowStart}-${moovWindowEnd} for non-faststart MP4`);
       } catch (err) {
-        console.error('[TorrentStream] Failed to select moov end piece:', err.message);
+        console.error('[TorrentStream] Failed to select moov window:', err.message);
       }
       // Continue to serve the file directly below
     }
