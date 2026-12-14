@@ -2876,19 +2876,39 @@ app.get('/api/torrent/stream', async (req, res) => {
 
   try {
     const hash = infoHash.toLowerCase();
+    const isFfmpeg = req.headers['x-rawstream-ffmpeg'] === '1';
+    const isProbe = req.headers['x-rawstream-probe'] === '1';
     let entry = activeTorrents.get(hash);
     let torrent = entry?.torrent;
 
     if (!torrent || !torrent.ready) {
-      // Torrent not active or not yet ready — start adding in the background
-      // (client polls /api/torrent/status and retries /api/torrent/stream).
+      // Torrent not active or not yet ready.
       if (!pendingTorrentAdds.has(hash)) {
         void addTorrent(infoHash).catch(() => {
           // Background add may fail; client will retry on next stream request.
         });
       }
-      res.status(202).json({ status: 'adding', infoHash: hash });
-      return;
+
+      // FFmpeg/ffprobe cannot handle a 202 JSON response — they need actual
+      // video data. Wait for the torrent to become ready (bounded timeout so
+      // we don't block forever on a dead swarm). Browser clients get 202 and
+      // retry via /api/torrent/status polling.
+      if (isFfmpeg || isProbe) {
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 30000) {
+          await new Promise((r) => setTimeout(r, 500));
+          entry = activeTorrents.get(hash);
+          torrent = entry?.torrent;
+          if (torrent && torrent.ready) break;
+        }
+        if (!torrent || !torrent.ready) {
+          res.status(503).send('Torrent not ready — no peers or metadata timeout');
+          return;
+        }
+      } else {
+        res.status(202).json({ status: 'adding', infoHash: hash });
+        return;
+      }
     }
 
     const file = torrent.files[idx];
@@ -2940,8 +2960,6 @@ app.get('/api/torrent/stream', async (req, res) => {
     // chunk as they play. FFmpeg/ffprobe (tagged with a custom header) need a
     // continuous stream, so they keep the full range but get a bounded sliding
     // download window instead.
-    const isFfmpeg = req.headers['x-rawstream-ffmpeg'] === '1';
-    const isProbe = req.headers['x-rawstream-probe'] === '1';
     const MAX_BROWSER_CHUNK = 32 * 1024 * 1024; // 32MB per browser response
     const LOOKAHEAD_BYTES = 64 * 1024 * 1024;   // keep ~64MB queued ahead
     // ffprobe is advisory (codecs/duration): it must never out-prioritise the
