@@ -73,14 +73,11 @@ function resolveBackendUrl() {
   }
 
   if (isStaticHost) {
-    // No default quick tunnel anymore. On GitHub Pages the user must set the
-    // backend address in Settings or via ?api=https://... . Returning '' means
-    // same-origin, which will fail on GitHub Pages until the user configures it.
-    return '';
-    // Quick tunnels get a new hostname whenever cloudflared restarts. Update
-    // this constant (and ALLOWED_MEDIA_HOSTS in server.js) after a restart, or
-    // point a device at a specific backend with `?api=https://...`.
-    return 'https://complex-scholars-how-journals.trycloudflare.com';
+    // Default to your Tailscale Serve backend so you can just open
+    // https://abhimshr08.github.io/Rawstream/ with no ?api= parameter.
+    // If that backend is unreachable, the friendly failure card appears with
+    // a Retry button, and you can override via Settings → Server address.
+    return 'https://abhisheks-macbook-air.tail01d1f3.ts.net';
   }
 
   // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.
