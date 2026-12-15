@@ -1181,6 +1181,10 @@ export default function App() {
 
       // Use saved file index from history if available, otherwise find preferred file
       // Validate that the saved index points to a video file (not subtitle/image)
+      // Only validate if files are already loaded (e.g. .torrent file upload).
+      // For magnet links, files may not be populated yet - skip validation and
+      // let the backend metadata fetch handle it, then resume logic in the
+      // fetchTorrentInfo callback will use the saved index correctly.
       const isVideoFile = (file) => {
         const name = (file.name || file.path || '').toLowerCase();
         return name.endsWith('.mp4') || name.endsWith('.webm') || name.endsWith('.mkv') ||
@@ -1190,14 +1194,15 @@ export default function App() {
 
       let initialFile = null;
       let initialFileIndex = 0;
-      if (resumeFileIndex !== null && initialInfo.files && initialInfo.files[resumeFileIndex] && isVideoFile(initialInfo.files[resumeFileIndex])) {
+      const hasFiles = initialInfo.files && initialInfo.files.length > 0;
+      if (resumeFileIndex !== null && hasFiles && initialInfo.files[resumeFileIndex] && isVideoFile(initialInfo.files[resumeFileIndex])) {
         initialFile = initialInfo.files[resumeFileIndex];
         initialFileIndex = resumeFileIndex;
         logDebug(`[loadTorrent] Resuming from history using saved file index: ${initialFileIndex} (${initialFile.name})`);
       } else {
         initialFile = findPreferredTorrentFile(initialInfo.files);
         initialFileIndex = initialFile ? initialFile.index : 0;
-        if (resumeFileIndex !== null) {
+        if (resumeFileIndex !== null && hasFiles) {
           logDebug(`[loadTorrent] Saved file index ${resumeFileIndex} was not a video file, using preferred: ${initialFileIndex} (${initialFile?.name})`);
         }
       }
