@@ -2502,12 +2502,17 @@ export default function Player({
           logDebug('[Player] Skip play - currently seeking, will play after seek completes.');
           return;
         }
+        // Mute before play to satisfy browser autoplay policy (video with audio cannot autoplay)
+        if (!video.muted) {
+          video.muted = true;
+          logDebug('[Player] Set muted=true for autoplay');
+        }
         logDebug('[Player useEffect] Invoking video.play()...');
         video.play()
           .then(() => logDebug('Playback autoplay initiated.'))
           .catch((err) => {
-            logDebug(`Autoplay blocked: ${err.message}. Click play to start.`);
-            // When autoplay is blocked (e.g. interrupted by pause),
+            logDebug(`Play failed: ${err.message}. Click play to start.`);
+            // When play fails (autoplay blocked, paused, etc.),
             // stop showing the buffering spinner so the play overlay appears
             if (isTorrent) {
               setIsBuffering(false);

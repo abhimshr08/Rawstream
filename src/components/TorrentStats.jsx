@@ -1,7 +1,7 @@
 import React from 'react';
 import LiveProgressBar from './LiveProgressBar';
 
-export default function TorrentStats({ stats }) {
+export default function TorrentStats({ stats, duration = 0 }) {
   if (!stats) return null;
 
   const formatBytes = (bytes, decimals = 2) => {
@@ -13,8 +13,8 @@ export default function TorrentStats({ stats }) {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
   };
 
-  const progressPercent = stats.progress !== undefined 
-    ? (stats.progress * 100).toFixed(1) 
+  const progressPercent = stats.progress !== undefined
+    ? (stats.progress * 100).toFixed(1)
     : '0.0';
 
   // ── full live tracking ────────────────────────────────────────────────────
@@ -30,6 +30,17 @@ export default function TorrentStats({ stats }) {
   const uploadSpeedMbps = stats.uploadSpeedMbps ?? +(uploadSpeed * 8 / 1e6).toFixed(3);
   // "You" = this peer's own contribution
   const youProgress = length > 0 ? Math.min(100, (downloaded / length) * 100).toFixed(1) : progressPercent;
+
+  // ── Buffering analysis ────────────────────────────────────────────────────
+  // Needed bitrate = file length / duration (bytes/sec)
+  // If downloadSpeed < needed bitrate, we can't keep up with playback
+  const neededBitrate = duration > 0 && length > 0 ? length / duration : 0;
+  const bufferedSeconds = neededBitrate > 0 && downloadSpeed > 0
+    ? Math.floor(downloaded / neededBitrate)
+    : 0;
+  const isSlow = neededBitrate > 0 && downloadSpeed > 0 && downloadSpeed < neededBitrate;
+  const neededKBs = neededBitrate > 0 ? (neededBitrate / 1024).toFixed(1) : 0;
+  const downloadKBs = downloadSpeed > 0 ? (downloadSpeed / 1024).toFixed(1) : 0;
 
   return (
     <div id="torrent-stats-card" className="torrent-stats-card glass-panel" style={{ marginTop: '1.25rem' }}>
@@ -48,6 +59,41 @@ export default function TorrentStats({ stats }) {
         piecesDownloaded={stats.piecesDownloaded}
         pieceCount={stats.pieceCount}
       />
+      {isSlow && (
+        <div className="buffering-warning" style={{
+          marginTop: '0.75rem',
+          padding: '0.75rem 1rem',
+          background: 'rgba(245, 158, 11, 0.15)',
+          border: '1px solid rgba(245, 158, 11, 0.3)',
+          borderRadius: '6px',
+          color: '#f59e0b',
+          fontSize: '0.85rem',
+          lineHeight: '1.5'
+        }}>
+          <strong>Buffering:</strong> {bufferedSeconds} s ready, downloading at {downloadKBs} KB/s, need about {neededKBs} KB/s
+          <br />
+          <button
+            type="button"
+            style={{
+              marginTop: '0.5rem',
+              padding: '0.4rem 0.8rem',
+              background: '#f59e0b',
+              color: '#000',
+              border: 'none',
+              borderRadius: '4px',
+              cursor: 'pointer',
+              fontSize: '0.8rem',
+              fontWeight: 600
+            }}
+            onClick={() => {
+              // Emit event or call callback to pause until 60s buffered
+              window.dispatchEvent(new CustomEvent('rawstream-buffer-wait', { detail: 60 }));
+            }}
+          >
+            Start when 60 s are buffered
+          </button>
+        </div>
+      )}
       <div className="stats-grid">
         <div className="stat-item">
           <span className="stat-label">File Name</span>

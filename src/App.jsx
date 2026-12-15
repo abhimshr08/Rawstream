@@ -1241,11 +1241,11 @@ export default function App() {
           throw new Error(`HTTP ${res.status}`);
         };
         runProbe()
-          .then(res => {
-            if (res.ok) return res.json();
-            throw new Error(`HTTP ${res.status}`);
-          })
           .then(meta => {
+            if (!meta || typeof meta.duration === 'undefined') {
+              logDebug('[Torrent Probe] Invalid or empty probe result');
+              return;
+            }
             logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
             const d = Number(meta.duration);
             if (d > 0) setMediaDuration(d);
@@ -1341,6 +1341,10 @@ export default function App() {
               };
               runMagnetProbe()
                 .then(meta => {
+                  if (!meta || typeof meta.duration === 'undefined') {
+                    logDebug('[Torrent Probe] Invalid or empty probe result');
+                    return;
+                  }
                   logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
                   const d = Number(meta.duration);
                   if (d > 0) setMediaDuration(d);
@@ -1775,7 +1779,7 @@ export default function App() {
           />
 
           {/* Torrent downloading status details card */}
-          <TorrentStats stats={torrentStats} />
+          <TorrentStats stats={torrentStats} duration={mediaDuration} />
         </main>
 
         {/* Stream History logs sidebar */}
