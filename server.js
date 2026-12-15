@@ -1585,7 +1585,8 @@ app.get('/api/probe', async (req, res) => {
   const cachedProbe = getProbeCache(probeCacheKey);
   if (cachedProbe) {
     console.log(`[Probe] Cache hit: ${probeCacheKey}`);
-    res.json({ ...cachedProbe, cached: true });
+    // Return the actual probe result (cachedProbe.value), not the wrapper
+    res.json({ ...cachedProbe.value, cached: true });
     return;
   }
 
