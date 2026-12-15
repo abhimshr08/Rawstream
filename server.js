@@ -1530,6 +1530,7 @@ app.get('/api/resolve', async (req, res) => {
 const probeCache = new Map(); // key -> { value, expires }
 const inflightProbes = new Map(); // key -> Promise<result> (dedupe concurrent probes)
 const PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
+const PROBE_FALLBACK_TTL_MS = 30 * 1000; // 30s for fallback results (duration=0)
 
 function getProbeCache(key) {
   const hit = probeCache.get(key);
@@ -1541,12 +1542,12 @@ function getProbeCache(key) {
   return hit.value;
 }
 
-function setProbeCache(key, value) {
+function setProbeCache(key, value, ttl = PROBE_CACHE_TTL_MS) {
   if (probeCache.size > 500) {
     const oldest = probeCache.keys().next().value;
     if (oldest !== undefined) probeCache.delete(oldest);
   }
-  probeCache.set(key, { value, expires: Date.now() + PROBE_CACHE_TTL_MS });
+  probeCache.set(key, { value, expires: Date.now() + ttl });
 }
 
 app.get('/api/probe', async (req, res) => {
@@ -1638,10 +1639,10 @@ app.get('/api/probe', async (req, res) => {
       const needsTranscode     = !containerSupported || !videoSupported || !audioSupported;
 
       const result = { needsTranscode, container, videoCodec, audioCodec, duration, videoSupported, audioSupported, containerSupported };
-      // Do not cache a result with no duration: a probe that ran while pieces
-      // were still downloading (or could not read Duration yet) must not poison
-      // the cache for 10 minutes. A later probe can still find the total.
-      if (result.duration > 0) setProbeCache(probeCacheKey, result);
+      // Cache successful probes for 10min; fallback (duration=0) for 30s to avoid
+      // repeated ffprobe timeouts on slow torrents. A later probe can still refresh.
+      const ttl = result.duration > 0 ? PROBE_CACHE_TTL_MS : PROBE_FALLBACK_TTL_MS;
+      setProbeCache(probeCacheKey, { value: result, expires: Date.now() + ttl });
       // Remember the resolved duration for this torrent so /api/torrent/info can
       // answer instantly next time without another metadata probe.
       try {

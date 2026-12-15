@@ -1242,8 +1242,9 @@ export default function App() {
         };
         runProbe()
           .then(meta => {
-            if (!meta || typeof meta.duration === 'undefined') {
-              logDebug('[Torrent Probe] Invalid or empty probe result');
+            // Ignore fallback results (duration=0 means probe timed out, no real metadata)
+            if (!meta || typeof meta.duration === 'undefined' || meta.duration === 0) {
+              logDebug('[Torrent Probe] Invalid, empty, or fallback probe result (duration=0)');
               return;
             }
             logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
@@ -1341,8 +1342,9 @@ export default function App() {
               };
               runMagnetProbe()
                 .then(meta => {
-                  if (!meta || typeof meta.duration === 'undefined') {
-                    logDebug('[Torrent Probe] Invalid or empty probe result');
+                  // Ignore fallback results (duration=0 means probe timed out, no real metadata)
+                  if (!meta || typeof meta.duration === 'undefined' || meta.duration === 0) {
+                    logDebug('[Torrent Probe] Invalid, empty, or fallback probe result (duration=0)');
                     return;
                   }
                   logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
