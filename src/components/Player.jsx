@@ -212,6 +212,7 @@ export default function Player({
   const [showPlaceholder, setShowPlaceholder] = useState(true);
   const [videoError, setVideoError] = useState(null);
   const [torrentReady, setTorrentReady] = useState(false);
+  const [forceServerTranscode, setForceServerTranscode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isImmersive, setIsImmersive] = useState(false);
   const [isTheater, setIsTheater] = useState(false);
@@ -862,8 +863,14 @@ export default function Player({
   const seekPlayTimeoutRef = useRef(null);
   const sourceLoadTimeoutRef = useRef(null);
   const isSeekingRef = useRef(false);
-  // Track an in-flight transcoded source load to prevent overlapping seeks.
+  // Track an in-flight transcoded source load and coalesce rapid seeks.
   const isLoadingSourceRef = useRef(false);
+  const pendingSeekRef = useRef(null);
+  const pendingAutoplaySrcRef = useRef('');
+  const autoplayTimerRef = useRef(null);
+  const autoplayListenerRef = useRef(null);
+  const lastEffectiveTranscodeRef = useRef(false);
+  const probedDurationKeyRef = useRef('');
 
   // Torrent Recovery tracking refs
   const recoveryAttemptsRef = useRef(0);
@@ -875,6 +882,7 @@ export default function Player({
   const lastVcodecRef = useRef(vcodec);
   const lastAcodecRef = useRef(acodec);
   const lastUseEmbedRef = useRef(false);
+  const lastHlsEnabledRef = useRef(hlsEnabled);
   const initialRetryCountRef = useRef(0); // limit initial-load retries
   const resumePromptedKeyRef = useRef(null);
   const sourceLoadStartedAtRef = useRef(0);
@@ -1137,16 +1145,18 @@ export default function Player({
     return () => { cancelled = true; clearInterval(pollId); };
   }, [currentVideo?.id, currentVideo?.service, currentVideo?.name, currentVideo?.title, torrentPlayerMode, apiBaseUrl, onTorrentStats]);
 
-  // Poll torrent status until pieces are downloaded (for server-mode torrents)
+  // Poll torrent status until metadata/pieces are ready (for server-mode torrents)
   useEffect(() => {
     const isServerTorrent = currentVideo?.service === 'torrent' && torrentPlayerMode === 'server';
     const infoHash = currentVideo?.id ? String(currentVideo.id).toLowerCase() : '';
     if (!isServerTorrent || !infoHash || !apiBaseUrl) return;
 
     let cancelled = false;
+    setTorrentReady(false);
+    setForceServerTranscode(false);
 
     const pollTorrentReady = async () => {
-      const maxWait = 60000; // 60 seconds max wait
+      const maxWait = 90000; // 90 seconds max wait for cold swarms
       const startTime = Date.now();
 
       while (!cancelled && Date.now() - startTime < maxWait) {
@@ -1154,30 +1164,30 @@ export default function Player({
           const res = await fetch(`${apiBaseUrl}/api/torrent/status?infoHash=${encodeURIComponent(infoHash)}`);
           if (res.ok) {
             const status = await res.json();
-            // If torrent is ready and has progress, we can proceed
-            if (status.progress && status.progress > 0 && status.piecesDownloaded > 0) {
-              logDebug(`[Player] Torrent ready: ${Math.round(status.progress * 100)}% progress, ${status.piecesDownloaded} pieces`);
+            // As soon as torrent metadata is ready (pieceCount > 0), unblock the
+            // <video> element so its range request drives WebTorrent piece selection.
+            if (status.pieceCount && status.pieceCount > 0) {
+              logDebug(`[Player] Torrent metadata ready (${status.pieceCount} pieces, ${status.piecesDownloaded || 0} cached, ${status.numPeers || 0} peers)`);
               setTorrentReady(true);
               return;
             }
-            // If status is "adding" or no progress yet, wait and retry
             logDebug(`[Player] Torrent not ready yet: ${JSON.stringify(status).slice(0, 100)}`);
           }
         } catch (e) {
           // Ignore fetch errors, retry
         }
-        if (!cancelled) await new Promise(r => setTimeout(r, 2000));
+        if (!cancelled) await new Promise(r => setTimeout(r, 1500));
       }
       if (!cancelled) {
-        logDebug('[Player] Torrent readiness timeout');
-        setVideoError({ type: 'generic', message: 'Torrent failed to connect to peers within 60 seconds. Try again later.' });
-        setIsBuffering(false);
+        // Still allow the stream URL to try adding/connecting rather than deadlocking.
+        logDebug('[Player] Torrent metadata readiness wait elapsed; allowing stream request to drive peer discovery.');
+        setTorrentReady(true);
       }
     };
 
     pollTorrentReady();
     return () => { cancelled = true; };
-  }, [currentVideo?.id, currentVideo?.service, torrentPlayerMode, apiBaseUrl]);
+  }, [currentVideo?.id, currentVideo?.torrentFileIndex, currentVideo?.service, torrentPlayerMode, apiBaseUrl]);
 
   // When torrent pieces become available, check for a saved resume position.
   // Without this, checkForResumeProgress() is never reached for magnet-link
@@ -1331,12 +1341,15 @@ export default function Player({
 
   const fetchProbedDurationIfNeeded = async () => {
     if (mediaDuration > 0 || !currentVideo) return;
-    
+    const probeKey = `${currentVideo.id}:${currentVideo.torrentFileIndex || 0}`;
+    if (probedDurationKeyRef.current === probeKey) return;
+    probedDurationKeyRef.current = probeKey;
+
     let targetUrl = currentVideo.streamUrl;
     if (currentVideo.service === 'torrent') {
       targetUrl = `/api/torrent/stream?infoHash=${encodeURIComponent(currentVideo.id)}&fileIndex=${encodeURIComponent(currentVideo.torrentFileIndex || 0)}`;
     }
-    
+
     logDebug(`[Player] Runtime probing stream duration: ${targetUrl}`);
     try {
       const probeRes = await fetch(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(targetUrl)}`);
@@ -1353,11 +1366,20 @@ export default function Player({
   };
 
   // Auto-probe stream duration in background if mediaDuration is 0
+  // For torrents, App.jsx already starts a background probe on load; delay
+  // the player fallback slightly so we don't duplicate the request on cold start.
   useEffect(() => {
-    if (currentVideo && mediaDuration === 0) {
-      fetchProbedDurationIfNeeded();
+    if (!currentVideo) {
+      probedDurationKeyRef.current = '';
+      return;
     }
-  }, [currentVideo, mediaDuration]);
+    if (mediaDuration > 0) return;
+    if (currentVideo.service === 'torrent') {
+      const t = setTimeout(() => { fetchProbedDurationIfNeeded(); }, 3000);
+      return () => clearTimeout(t);
+    }
+    fetchProbedDurationIfNeeded();
+  }, [currentVideo?.id, currentVideo?.torrentFileIndex, mediaDuration]);
 
   // Single source of truth for "is the <video> currently showing a server
   // transcode?". The probe can report a native codec while the Player still
@@ -1369,6 +1391,7 @@ export default function Player({
     if (hlsActiveRef.current) return false;
     return (
       !!needsTranscode ||
+      !!forceServerTranscode ||
       !!(selectedQuality && selectedQuality !== 'original') ||
       transcodeStartTime > 0 ||
       !!(video && video.src && video.src.includes('transcode=true')) ||
@@ -1405,8 +1428,15 @@ export default function Player({
             error: video.error?.message || video.error?.code,
             src: video.src
           });
-          // Stop retrying on NotSupportedError — source is fundamentally incompatible
+          // Stop retrying on NotSupportedError — promote to server transcode if on direct torrent
           if (err.name === 'NotSupportedError') {
+            if (isTorrent && torrentPlayerMode === 'server' && !isTranscodedPlayback(video) && !hlsActiveRef.current && !forceServerTranscode) {
+              logDebug('[Play Error] NotSupportedError on direct torrent stream — promoting to server transcode.');
+              setForceServerTranscode(true);
+              setIsBuffering(true);
+              setLoaderMessage('Switching to server transcode...');
+              return;
+            }
             logDebug('[Play Error] NotSupportedError — source format not supported by this browser');
             addToast('Video format not supported. Try enabling HLS mode in settings.', 'error');
             return;
@@ -1476,20 +1506,14 @@ export default function Player({
     logDebug(`[Transcode] Seeking to: ${formatTime(seconds)} (start ${seekStart}) at quality ${quality}`);
     setIsBuffering(true);
     setLoaderMessage('Seeking transcoded stream...');
-    // Ignore another seek while the current source is still loading.
-    if (isLoadingSourceRef.current) {
-      logDebug('[Transcode] Previous source load in progress, skipping seek.');
-      setIsBuffering(false);
-      setLoaderMessage('');
+    // Coalesce rapid seeks: if a load/seek is in flight, remember the latest target
+    // and execute it immediately when the current load finishes.
+    if (isLoadingSourceRef.current || isSeekingRef.current) {
+      pendingSeekRef.current = { seconds, qualityOverride };
+      logDebug(`[Transcode] Queuing seek to ${formatTime(seconds)} while previous load finishes.`);
       return;
     }
-    // Prevent seek if already seeking - prevents play() interruption during seek.
-    if (isSeekingRef.current) {
-      logDebug('[Transcode] Already seeking - ignoring new seek request.');
-      setIsBuffering(false);
-      setLoaderMessage('');
-      return;
-    }
+    pendingSeekRef.current = null;
     isLoadingSourceRef.current = true;
     isSeekingRef.current = true;
 
@@ -1501,10 +1525,18 @@ export default function Player({
         sourceLoadTimeoutRef.current = null;
       }
       isLoadingSourceRef.current = false;
+      isSeekingRef.current = false;
+      const queued = pendingSeekRef.current;
+      if (queued) {
+        pendingSeekRef.current = null;
+        setTimeout(() => {
+          seekTranscodedStream(queued.seconds, queued.qualityOverride);
+        }, 0);
+      }
     };
     video.addEventListener('loadedmetadata', releaseSourceLoad, { once: true });
     video.addEventListener('error', releaseSourceLoad, { once: true });
-    sourceLoadTimeoutRef.current = setTimeout(releaseSourceLoad, 10000);
+    sourceLoadTimeoutRef.current = setTimeout(releaseSourceLoad, 15000);
 
     setTranscodeStartTime(seekStart);
 
@@ -1778,6 +1810,9 @@ export default function Player({
     const video = videoRef.current;
     if (!video) return;
 
+    // Log exact browser media error code & message for diagnostics.
+    logDebug(`[Playback] Video error event: code=${video.error?.code ?? 'none'} message="${video.error?.message || ''}" networkState=${video.networkState} readyState=${video.readyState}`);
+
     // Ignore aborted loads (often triggered by switching source or seeking)
     if (video.error && video.error.code === 1) {
       logDebug(`[Playback] Load aborted (MEDIA_ERR_ABORTED). Ignoring.`);
@@ -1799,6 +1834,27 @@ export default function Player({
       setHlsEnabled(false);
       setIsBuffering(true);
       setLoaderMessage('Switching to progressive playback...');
+      return;
+    }
+
+    // If native direct playback of a torrent fails with DECODE (3) or
+    // SRC_NOT_SUPPORTED (4), automatically promote to server transcode
+    // preserving current position so FFmpeg remuxes/repairs the stream cleanly.
+    if (
+      isTorrent &&
+      torrentPlayerMode === 'server' &&
+      video.error &&
+      (video.error.code === 3 || video.error.code === 4) &&
+      !isTranscodedPlayback(video) &&
+      !hlsActiveRef.current &&
+      !forceServerTranscode
+    ) {
+      const resumePos = Number.isFinite(video.currentTime) && video.currentTime > 1 ? video.currentTime : 0;
+      if (resumePos > 0) recoveryTimeRef.current = resumePos;
+      logDebug(`[Playback] MEDIA_ERR_${video.error.code === 3 ? 'DECODE' : 'SRC_NOT_SUPPORTED'} on direct torrent stream at ${formatTime(resumePos)} — promoting to server transcode.`);
+      setForceServerTranscode(true);
+      setIsBuffering(true);
+      setLoaderMessage('Switching to server transcode...');
       return;
     }
 
@@ -2198,6 +2254,15 @@ export default function Player({
         return;
       }
       v.play().catch((err) => {
+        if (!v.muted && (err?.name === 'NotAllowedError' || /not allowed|autoplay|interact|gesture/i.test(err?.message || ''))) {
+          v.muted = true;
+          logDebug('[HLS] Autoplay blocked unmuted; retrying muted');
+          if (addToast) addToast('Playback muted for autoplay — click the volume icon for sound', 'info');
+          v.play().catch((retryErr) => {
+            if (!retryErr.message.includes('interrupted')) logDebug(`[HLS] play blocked: ${retryErr.message}`);
+          });
+          return;
+        }
         if (!err.message.includes('interrupted')) logDebug(`[HLS] play blocked: ${err.message}`);
       });
     };
@@ -2223,37 +2288,29 @@ export default function Player({
       setHlsEnabled(false);
     };
 
-    const nativeHls = video.canPlayType('application/vnd.apple.mpegurl');
-    if (nativeHls) {
-      logDebug('[HLS] Using native HLS support.');
-      video.src = playlistUrl;
-      video.load();
-    } else {
-      // Load hls.js only when it is actually needed; it is ~290 KB gzipped and
-      // must not slow down the normal progressive path.
-      (async () => {
-        let HlsClass;
-        try {
-          const mod = await import('hls.js');
-          HlsClass = mod.default || mod.Hls;
-        } catch (e) {
-          fallbackToProgressive('hls.js failed to load');
-          return;
-        }
-        if (disposed) return;
-        if (!HlsClass || !HlsClass.isSupported()) {
-          fallbackToProgressive('MSE unsupported');
-          return;
-        }
+    // Prefer hls.js (MSE) whenever supported so Chrome/Edge/Firefox use our
+    // tuned MSE buffer & error recovery rather than quirks in native <video>
+    // HLS detection. Only use native HLS when MSE is unavailable (e.g. Safari/iOS/webOS).
+    (async () => {
+      let HlsClass = null;
+      try {
+        const mod = await import('hls.js');
+        HlsClass = mod.default || mod.Hls;
+      } catch (e) {
+        HlsClass = null;
+      }
+      if (disposed) return;
+
+      if (HlsClass && HlsClass.isSupported()) {
         logDebug('[HLS] Using hls.js (MSE).');
         const hls = new HlsClass({
           enableWorker: true,
           lowLatencyMode: false,
           maxBufferLength: 30,
           backBufferLength: 30,
-          manifestLoadingTimeOut: 60000,
+          manifestLoadingTimeOut: 90000,
           manifestLoadingMaxRetry: 4,
-          fragLoadingTimeOut: 60000
+          fragLoadingTimeOut: 90000
         });
         hlsInstance = hls;
         hlsRef.current = hls;
@@ -2271,8 +2328,19 @@ export default function Player({
         hls.on(HlsClass.Events.MANIFEST_PARSED, () => startPlayback());
         hls.loadSource(playlistUrl);
         hls.attachMedia(video);
-      })();
-    }
+        return;
+      }
+
+      const nativeHls = video.canPlayType('application/vnd.apple.mpegurl');
+      if (nativeHls) {
+        logDebug('[HLS] Using native HLS support (MSE unavailable).');
+        video.src = playlistUrl;
+        video.load();
+        return;
+      }
+
+      fallbackToProgressive('Neither hls.js MSE nor native HLS supported');
+    })();
 
     return () => {
       disposed = true;
@@ -2292,10 +2360,14 @@ export default function Player({
 
   // Watch currentVideo and other playback parameters changes to load/reload source
   useEffect(() => {
-    logDebug(`[Player useEffect] Triggered: currentVideo=${currentVideo?.id}, useEmbed=${useEmbed}, needsTranscode=${needsTranscode}`);
-    let playAttemptCancelled = false;
-    let playTimerId = null;
+    logDebug(`[Player useEffect] Triggered: currentVideo=${currentVideo?.id}, useEmbed=${useEmbed}, needsTranscode=${needsTranscode}, forceServerTranscode=${forceServerTranscode}`);
     if (!currentVideo) {
+      pendingAutoplaySrcRef.current = '';
+      if (autoplayTimerRef.current) { clearTimeout(autoplayTimerRef.current); autoplayTimerRef.current = null; }
+      if (autoplayListenerRef.current && videoRef.current) {
+        videoRef.current.removeEventListener('canplay', autoplayListenerRef.current);
+        autoplayListenerRef.current = null;
+      }
       setUseEmbed(false);
       setShowPlaceholder(true);
       setIsBuffering(false);
@@ -2303,15 +2375,17 @@ export default function Player({
       return;
     }
 
+    const effectiveNeedsTranscode = !!needsTranscode || !!forceServerTranscode;
     const isSameVideo = lastVideoIdRef.current === currentVideo.id;
     const streamUrlChanged = lastStreamUrlRef.current !== currentVideo.streamUrl;
-    const transcodeChanged = lastNeedsTranscodeRef.current !== needsTranscode;
+    const transcodeChanged = lastNeedsTranscodeRef.current !== effectiveNeedsTranscode;
     const qualityChanged = lastQualityRef.current !== selectedQuality;
     const vcodecChanged = lastVcodecRef.current !== vcodec;
     const acodecChanged = lastAcodecRef.current !== acodec;
     const embedChanged = lastUseEmbedRef.current !== useEmbed;
+    const hlsChanged = lastHlsEnabledRef.current !== hlsEnabled;
 
-    logDebug(`[Player useEffect] State: isSameVideo=${isSameVideo}, streamUrlChanged=${streamUrlChanged}, transcodeChanged=${transcodeChanged}, qualityChanged=${qualityChanged}, vcodecChanged=${vcodecChanged}, acodecChanged=${acodecChanged}, embedChanged=${embedChanged}, lastUseEmbed=${lastUseEmbedRef.current}`);
+    logDebug(`[Player useEffect] State: isSameVideo=${isSameVideo}, streamUrlChanged=${streamUrlChanged}, transcodeChanged=${transcodeChanged}, qualityChanged=${qualityChanged}, vcodecChanged=${vcodecChanged}, acodecChanged=${acodecChanged}, embedChanged=${embedChanged}, hlsChanged=${hlsChanged}, lastUseEmbed=${lastUseEmbedRef.current}`);
 
     // Reset embed state only if we switch to a different video
     if (!isSameVideo) {
@@ -2323,6 +2397,7 @@ export default function Player({
       isRecoveringRef.current = false;
       clearTorrentRecoveryRetry();
       wasTorrentReadyRef.current = false;
+      lastEffectiveTranscodeRef.current = false;
       if (stablePlaybackTimerRef.current) {
         clearTimeout(stablePlaybackTimerRef.current);
         stablePlaybackTimerRef.current = null;
@@ -2342,11 +2417,20 @@ export default function Player({
 
     lastVideoIdRef.current = currentVideo.id;
     lastStreamUrlRef.current = currentVideo.streamUrl;
-    lastNeedsTranscodeRef.current = needsTranscode;
+    lastNeedsTranscodeRef.current = effectiveNeedsTranscode;
     lastQualityRef.current = selectedQuality;
     lastVcodecRef.current = vcodec;
     lastAcodecRef.current = acodec;
     lastUseEmbedRef.current = useEmbed;
+    lastHlsEnabledRef.current = hlsEnabled;
+
+    // If we were already transcoding (e.g. MKV started with vcodec=''), only
+    // reload on a late vcodec arrival when the codec cannot be stream-copied.
+    const needsVcodecReload =
+      effectiveNeedsTranscode &&
+      vcodecChanged &&
+      (!lastEffectiveTranscodeRef.current ||
+        ['hevc', 'h265', 'vc1', 'mpeg2video', 'theora', 'mpeg4', 'msmpeg4', 'vp6'].includes((vcodec || '').toLowerCase()));
 
     if (
       isSameVideo &&
@@ -2354,9 +2438,8 @@ export default function Player({
       !transcodeChanged &&
       !qualityChanged &&
       !embedChanged &&
-      // A late-arriving codec from the probe only matters when we are building a
-      // transcode URL; a native stream does not need to be reloaded for it.
-      !(needsTranscode && vcodecChanged) &&
+      !hlsChanged &&
+      !needsVcodecReload &&
       // If the torrent just became ready, we must set up the source even if
       // nothing else changed (e.g. probe is still running).
       !justBecameTorrentReady
@@ -2470,7 +2553,8 @@ export default function Player({
                                isNonNativeFormat(extractedRawUrl) ||
                                (vcodec && ['hevc', 'h265', 'mpeg4', 'msmpeg4', 'vc1', 'vp6'].includes(vcodec.toLowerCase()));
 
-      const useTranscode = needsTranscode || isNonNativeMedia || (selectedQuality && selectedQuality !== 'original');
+      const useTranscode = effectiveNeedsTranscode || isNonNativeMedia || (selectedQuality && selectedQuality !== 'original');
+      lastEffectiveTranscodeRef.current = useTranscode;
       
       if (useTranscode) {
         const qualityParam = selectedQuality && selectedQuality !== 'original' ? `&quality=${encodeURIComponent(selectedQuality)}` : '';
@@ -2497,7 +2581,8 @@ export default function Player({
       }
       
       logDebug(`[Player useEffect] Setting video.src to: ${initialSrc}`);
-      video.src = initialSrc.startsWith('http://') || initialSrc.startsWith('https://') ? initialSrc : `${apiBaseUrl}${initialSrc}`;
+      const resolvedVideoSrc = initialSrc.startsWith('http://') || initialSrc.startsWith('https://') ? initialSrc : `${apiBaseUrl}${initialSrc}`;
+      video.src = resolvedVideoSrc;
       video.load();
       setIsBuffering(true);
       setLoaderMessage('Buffering stream...');
@@ -2516,19 +2601,24 @@ export default function Player({
 
       checkForResumeProgress(currentVideo.id);
 
-      // Wait for canplay before calling play() to avoid the
-      // "play() interrupted by pause()" DOMException that occurs when play()
-      // is called synchronously right after load() while the browser is still
-      // resetting its internal media pipeline.
+      // Track autoplay against the active source URL (ref-based so a benign
+      // "Skipping source reload" re-run never cancels a pending canplay trigger).
       logDebug('[Player useEffect] Preparing autoplay invocation...');
-      playAttemptCancelled = false;
-      playTimerId = null;
+      pendingAutoplaySrcRef.current = resolvedVideoSrc;
+      if (autoplayTimerRef.current) {
+        clearTimeout(autoplayTimerRef.current);
+        autoplayTimerRef.current = null;
+      }
+      if (autoplayListenerRef.current) {
+        video.removeEventListener('canplay', autoplayListenerRef.current);
+        autoplayListenerRef.current = null;
+      }
 
       const attemptPlay = () => {
-        if (playAttemptCancelled) return;
-        if (playTimerId) {
-          clearTimeout(playTimerId);
-          playTimerId = null;
+        if (pendingAutoplaySrcRef.current !== resolvedVideoSrc) return;
+        if (autoplayTimerRef.current) {
+          clearTimeout(autoplayTimerRef.current);
+          autoplayTimerRef.current = null;
         }
         // Skip play if currently seeking - will be triggered after seek completes
         if (isSeekingRef.current) {
@@ -2540,22 +2630,33 @@ export default function Player({
           logDebug('[Player] attemptPlay aborted: no valid source (currentSrc=', video.currentSrc, 'networkState=', video.networkState, ')');
           return;
         }
-        // Mute before play to satisfy browser autoplay policy (video with audio cannot autoplay)
-        if (!video.muted) {
-          video.muted = true;
-          logDebug('[Player] Set muted=true for autoplay');
-        }
+        const onPlaySuccess = () => {
+          logDebug('Playback autoplay initiated.');
+          if (pendingAutoplaySrcRef.current === resolvedVideoSrc) {
+            pendingAutoplaySrcRef.current = '';
+          }
+        };
+        const onPlayError = (err) => {
+          logDebug(`Play failed: ${err.message}. Click play to start.`);
+          // When play fails (autoplay blocked, paused, etc.),
+          // stop showing the buffering spinner so the play overlay appears
+          if (isTorrent) {
+            setIsBuffering(false);
+            clearTorrentWatchdog();
+          }
+        };
         logDebug('[Player useEffect] Invoking video.play()...');
         video.play()
-          .then(() => logDebug('Playback autoplay initiated.'))
+          .then(onPlaySuccess)
           .catch((err) => {
-            logDebug(`Play failed: ${err.message}. Click play to start.`);
-            // When play fails (autoplay blocked, paused, etc.),
-            // stop showing the buffering spinner so the play overlay appears
-            if (isTorrent) {
-              setIsBuffering(false);
-              clearTorrentWatchdog();
+            if (!video.muted && (err?.name === 'NotAllowedError' || /not allowed|autoplay|interact|gesture/i.test(err?.message || ''))) {
+              video.muted = true;
+              logDebug('[Player] Autoplay blocked unmuted; retrying muted');
+              if (addToast) addToast('Playback muted for autoplay — click the volume icon for sound', 'info');
+              video.play().then(onPlaySuccess).catch(onPlayError);
+              return;
             }
+            onPlayError(err);
           });
       };
 
@@ -2566,38 +2667,32 @@ export default function Player({
         logDebug('[Player useEffect] Waiting for canplay event...');
         const onCanPlay = () => {
           video.removeEventListener('canplay', onCanPlay);
+          if (autoplayListenerRef.current === onCanPlay) {
+            autoplayListenerRef.current = null;
+          }
           attemptPlay();
         };
+        autoplayListenerRef.current = onCanPlay;
         video.addEventListener('canplay', onCanPlay, { once: true });
-        // Fallback: if canplay doesn't fire within 2.5 seconds, attempt play()
-        // anyway. Keep the canplay listener attached — on a cold/slow torrent
-        // the data can arrive much later, and removing it here used to leave the
-        // player paused forever even though the media eventually became ready.
-        playTimerId = setTimeout(() => {
-          logDebug('[Player useEffect] canplay timeout reached — fallback triggering play().');
-          attemptPlay();
+        // Fallback: if canplay hasn't fired after 2.5s and metadata is ready,
+        // nudge play(). Keep the canplay listener attached for cold torrents.
+        autoplayTimerRef.current = setTimeout(() => {
+          autoplayTimerRef.current = null;
+          if (video.readyState >= 1) {
+            logDebug('[Player useEffect] canplay timeout reached — fallback triggering play().');
+            attemptPlay();
+          }
         }, 2500);
       }
     }
 
     return () => {
-      // Cancel any pending canplay-triggered play() call
-      playAttemptCancelled = true;
-      if (playTimerId) clearTimeout(playTimerId);
       void syncPlaybackProgress();
-      // IMPORTANT: do not remove video.src here. This cleanup also runs when
-      // dependencies change (e.g. the probe resolves vcodec='h264' moments
-      // after the source is set). The new effect run can legitimately decide to
-      // "skip source reload" because the stream URL/transcode mode did not
-      // change — removing the src in cleanup would then leave the element with
-      // no source at all (networkState=NETWORK_EMPTY) and playback would never
-      // start. The source is replaced explicitly in the effect body when needed
-      // and cleared on unmount below.
       clearTorrentWatchdog();
       clearServerTorrentWatchdog();
       clearBuffering();
     };
-  }, [currentVideo, torrentPlayerMode, needsTranscode, selectedQuality, vcodec, acodec, useEmbed, hlsEnabled, torrentReady]);
+  }, [currentVideo, torrentPlayerMode, needsTranscode, forceServerTranscode, selectedQuality, vcodec, acodec, useEmbed, hlsEnabled, torrentReady]);
 
   // Clean up timers on unmount
   useEffect(() => {
@@ -2612,6 +2707,9 @@ export default function Player({
       if (sourceLoadTimeoutRef.current) clearTimeout(sourceLoadTimeoutRef.current);
       if (recoveryRetryTimerRef.current) clearTimeout(recoveryRetryTimerRef.current);
       if (stablePlaybackTimerRef.current) clearTimeout(stablePlaybackTimerRef.current);
+      if (autoplayTimerRef.current) clearTimeout(autoplayTimerRef.current);
+      pendingAutoplaySrcRef.current = '';
+      pendingSeekRef.current = null;
       const recoveryListeners = recoveryListenersRef.current;
       if (recoveryListeners) {
         try { recoveryListeners.video.removeEventListener('loadedmetadata', recoveryListeners.onLoadedMetadata); } catch (e) {}
@@ -2622,6 +2720,10 @@ export default function Player({
       // Release the media resource when the player unmounts.
       const video = videoRef.current;
       if (video) {
+        if (autoplayListenerRef.current) {
+          try { video.removeEventListener('canplay', autoplayListenerRef.current); } catch (e) {}
+          autoplayListenerRef.current = null;
+        }
         try {
           video.pause();
           video.removeAttribute('src');

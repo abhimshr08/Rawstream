@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import './index.css';
 import {
   Folder, User, LogOut, HelpCircle, HardDrive,
@@ -123,12 +123,16 @@ export default function App() {
   // Backend URL Config State (Default dynamic resolution)
   const [backendUrl, setBackendUrl] = useState('');
   const [backendUrlResolved, setBackendUrlResolved] = useState(false);
+  const backendUrlRef = useRef('');
+  const backendUrlResolvedRef = useRef(false);
 
   // Resolve backend URL asynchronously on mount
   useEffect(() => {
     let mounted = true;
     resolveBackendUrl().then(url => {
       if (mounted) {
+        backendUrlRef.current = url;
+        backendUrlResolvedRef.current = true;
         setBackendUrl(url);
         setBackendUrlResolved(true);
       }
@@ -148,15 +152,15 @@ export default function App() {
   const [connectionTestResult, setConnectionTestResult] = useState(null); // 'ok' | 'fail'
   const [connectionTestError, setConnectionTestError] = useState('');
 
-  // Helper to add tunnel browser warning bypass headers
-  const fetchWithTunnel = (url, options = {}) => {
+  // Helper to add tunnel browser warning bypass headers (memoized to avoid effect loops)
+  const fetchWithTunnel = useCallback((url, options = {}) => {
     const headers = new Headers(options.headers || {});
     if (url.includes('.ngrok-free.dev') || url.includes('.ngrok.io')) {
       headers.set('ngrok-skip-browser-warning', 'true');
     }
     // Cloudflare tunnels don't need special headers
     return fetch(url, { ...options, headers });
-  };
+  }, []);
 
   // Validate a server address URL (must be https or http, well-formed).
   const validateServerUrl = (url) => {
@@ -553,6 +557,8 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!backendUrlResolved) return;
+    if (isStaticHost() && !apiBaseUrl) return;
     const checkSession = async () => {
       const current = sessionRef.current;
       if (current?.token && !current.token.startsWith('mock-token-')) {
@@ -577,16 +583,18 @@ export default function App() {
       }
     };
     checkSession();
-  }, [apiBaseUrl]);
+  }, [apiBaseUrl, backendUrlResolved]);
 
   useEffect(() => {
     const uname = session.username || 'guest';
     const local = loadLocalHistory(uname);
     setHistoryList(local);
+    if (!backendUrlResolved) return;
+    if (isStaticHost() && !apiBaseUrl) return;
     if (session.username && session.token) {
       syncHistoryFromBackend(session);
     }
-  }, [session.username, session.token]);
+  }, [session.username, session.token, apiBaseUrl, backendUrlResolved]);
 
   useEffect(() => {
     const uname = session.username || 'guest';
@@ -782,11 +790,12 @@ export default function App() {
 
   // URL Parser Helper
   const detectService = (url) => {
-    const lowerUrl = url.toLowerCase();
-    if (url.startsWith('/') || /^[a-zA-Z]:\\/.test(url)) {
+    const trimmed = url.trim();
+    const lowerUrl = trimmed.toLowerCase();
+    if (trimmed.startsWith('/') || /^[a-zA-Z]:\\/.test(trimmed)) {
       return 'local';
     }
-    if (lowerUrl.startsWith('magnet:') || lowerUrl.endsWith('.torrent')) {
+    if (lowerUrl.startsWith('magnet:') || lowerUrl.endsWith('.torrent') || /^[a-f0-9]{40}$/.test(lowerUrl)) {
       return 'torrent';
     }
     if (lowerUrl.includes('drive.google.com') || lowerUrl.includes('docs.google.com')) {
@@ -1241,14 +1250,14 @@ export default function App() {
         logDebug(`[Torrent Probe] Initiating background probe for index ${initialFileIndex}...`);
         const probeUrl = buildTorrentProbeUrl(initialInfo.infoHash, initialFileIndex);
         const runProbe = async () => {
-          // Wait for backendUrl to be resolved (non-empty)
+          // Wait for backendUrl to be resolved (empty string is valid on same-origin)
           let waitCount = 0;
-          while (!backendUrl && waitCount < 40) { // max 4s
+          while (!backendUrlResolvedRef.current && waitCount < 40) { // max 4s
             await new Promise(r => setTimeout(r, 100));
             waitCount++;
           }
-          const base = backendUrl.trim().replace(/\/$/, '');
-          if (!base) {
+          const base = (backendUrlRef.current || '').trim().replace(/\/$/, '');
+          if (isStaticHost() && !base) {
             logDebug('[Torrent Probe] Backend URL not resolved, skipping probe');
             return;
           }
@@ -1268,12 +1277,13 @@ export default function App() {
             if (d > 0) setMediaDuration(d);
             setNeedsTranscode(!!meta.needsTranscode);
             setVcodec(meta.videoCodec || '');
-            setAcodec(meta.audioSupported === false ? 'aac' : (meta.audioCodec || 'aac'));
+            // Preserve the actual source audio codec so server transcode/HLS
+            // knows when audio must be converted (e.g. ac3/eac3/dts -> aac).
+            setAcodec(meta.audioCodec || '');
           })
           .catch(err => {
             logDebug(`[Torrent Probe] Background probe failed: ${err.message}`);
           });
-        runProbe();
       } else {
         // No files yet (e.g. magnet link), keep loading spinner active
         setPlayerLoading(true);
@@ -1299,6 +1309,8 @@ export default function App() {
             const mergedInfo = {
               ...initialInfo,
               name: backendInfo.name || initialInfo.name,
+              duration: Number(backendInfo.duration) || initialInfo.duration || 0,
+              probes: backendInfo.probes || null,
               files: backendInfo.files || initialInfo.files
             };
             setActiveTorrentInfo(mergedInfo);
@@ -1316,12 +1328,21 @@ export default function App() {
               }
               const newStreamUrl = buildTorrentServerStreamUrl(mergedInfo.infoHash, targetIndex);
 
-              // Start with direct playback; the background probe below decides
-              // whether this torrent truly needs re-encoding (e.g. HEVC/x265).
-              setNeedsTranscode(false);
-              if (Number(mergedInfo.duration) > 0) setMediaDuration(Number(mergedInfo.duration));
-              setVcodec('');  // empty -> server won't -c:v copy unsupported HEVC
-              setAcodec('aac');  // normalize audio to AAC
+              const cachedProbe = mergedInfo.probes?.[String(targetIndex)];
+              if (cachedProbe && Number(cachedProbe.duration) > 0) {
+                setNeedsTranscode(!!cachedProbe.needsTranscode);
+                setMediaDuration(Number(cachedProbe.duration));
+                setVcodec(cachedProbe.videoCodec || '');
+                setAcodec(cachedProbe.audioCodec || '');
+                logDebug(`[Torrent Probe] Using cached metadata: duration=${cachedProbe.duration}s, needsTranscode=${!!cachedProbe.needsTranscode}, vcodec=${cachedProbe.videoCodec}, acodec=${cachedProbe.audioCodec}`);
+              } else {
+                // Start with direct playback; the background probe below decides
+                // whether this torrent truly needs re-encoding (e.g. HEVC/x265).
+                setNeedsTranscode(false);
+                setMediaDuration(Number(mergedInfo.duration) > 0 ? Number(mergedInfo.duration) : 0);
+                setVcodec('');  // empty -> server won't -c:v copy unsupported HEVC
+                setAcodec('');  // populated once probe identifies source audio codec
+              }
 
               const videoObj = attachResumeProgress({
                 id: mergedInfo.infoHash,
@@ -1341,36 +1362,38 @@ export default function App() {
 
               logDebug(`[Torrent Background] Server torrent stream ready: ${newStreamUrl}`);
 
-              // Probe in the background so native sources stay direct-play and
-              // only genuinely unsupported codecs switch to server transcoding.
-              const magnetProbeUrl = buildTorrentProbeUrl(mergedInfo.infoHash, targetIndex);
-              const runMagnetProbe = async () => {
-                let waitCount = 0;
-                while (!backendUrl && waitCount < 40) {
-                  await new Promise(r => setTimeout(r, 100));
-                  waitCount++;
-                }
-                const base = backendUrl.trim().replace(/\/$/, '');
-                if (!base) return;
-                const res = await fetchWithTunnel(`${base}/api/probe?url=${encodeURIComponent(magnetProbeUrl)}`);
-                if (res.ok) return res.json();
-                throw new Error(`HTTP ${res.status}`);
-              };
-              runMagnetProbe()
-                .then(meta => {
-                  // Ignore fallback results (duration=0 means probe timed out, no real metadata)
-                  if (!meta || typeof meta.duration === 'undefined' || meta.duration === 0) {
-                    logDebug('[Torrent Probe] Invalid, empty, or fallback probe result (duration=0)');
-                    return;
+              if (!(cachedProbe && Number(cachedProbe.duration) > 0)) {
+                // Probe in the background so native sources stay direct-play and
+                // only genuinely unsupported codecs switch to server transcoding.
+                const magnetProbeUrl = buildTorrentProbeUrl(mergedInfo.infoHash, targetIndex);
+                const runMagnetProbe = async () => {
+                  let waitCount = 0;
+                  while (!backendUrlResolvedRef.current && waitCount < 40) {
+                    await new Promise(r => setTimeout(r, 100));
+                    waitCount++;
                   }
-                  logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
-                  const d = Number(meta.duration);
-                  if (d > 0) setMediaDuration(d);
-                  setNeedsTranscode(!!meta.needsTranscode);
-                  setVcodec(meta.videoCodec || '');
-                  setAcodec(meta.audioSupported === false ? 'aac' : (meta.audioCodec || 'aac'));
-                })
-                .catch(err => logDebug(`[Torrent Probe] Background probe failed: ${err.message}`));
+                  const base = (backendUrlRef.current || '').trim().replace(/\/$/, '');
+                  if (isStaticHost() && !base) return;
+                  const res = await fetchWithTunnel(`${base}/api/probe?url=${encodeURIComponent(magnetProbeUrl)}`);
+                  if (res.ok) return res.json();
+                  throw new Error(`HTTP ${res.status}`);
+                };
+                runMagnetProbe()
+                  .then(meta => {
+                    // Ignore fallback results (duration=0 means probe timed out, no real metadata)
+                    if (!meta || typeof meta.duration === 'undefined' || meta.duration === 0) {
+                      logDebug('[Torrent Probe] Invalid, empty, or fallback probe result (duration=0)');
+                      return;
+                    }
+                    logDebug(`[Torrent Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
+                    const d = Number(meta.duration);
+                    if (d > 0) setMediaDuration(d);
+                    setNeedsTranscode(!!meta.needsTranscode);
+                    setVcodec(meta.videoCodec || '');
+                    setAcodec(meta.audioCodec || '');
+                  })
+                  .catch(err => logDebug(`[Torrent Probe] Background probe failed: ${err.message}`));
+              }
             } else {
               addToast('No files found in torrent.', 'error');
               setPlayerLoading(false);
@@ -1433,13 +1456,13 @@ export default function App() {
   const selectTorrentFile = (info, file) => {
     logDebug(`Switching to torrent file: "${file.name}"`);
     const magnetUri = `magnet:?xt=urn:btih:${info.infoHash}&dn=${encodeURIComponent(info.name)}`;
-    const streamUrl = buildTorrentServerStreamUrl(info.infoHash, file.index, true);
+    const streamUrl = buildTorrentServerStreamUrl(info.infoHash, file.index);
 
     // Direct play first; the background probe promotes to transcode if needed.
     setNeedsTranscode(false);
     setMediaDuration(0);
     setVcodec('');
-    setAcodec('aac');
+    setAcodec('');
 
     const directTorrentUrl = `/api/torrent/stream?infoHash=${encodeURIComponent(info.infoHash)}&fileIndex=${encodeURIComponent(file.index)}`;
     const videoObj = {
@@ -1469,7 +1492,7 @@ export default function App() {
         if (d > 0) setMediaDuration(d);
         setNeedsTranscode(!!meta.needsTranscode);
         setVcodec(meta.videoCodec || '');
-        setAcodec(meta.audioSupported === false ? 'aac' : (meta.audioCodec || 'aac'));
+        setAcodec(meta.audioCodec || '');
       })
       .catch(err => {
         logDebug(`[Torrent File Probe] Background probe failed: ${err.message}`);

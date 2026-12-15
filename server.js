@@ -521,13 +521,33 @@ function saveTorrentMeta(infoHash, meta) {
   persistTorrentMetaCache();
 }
 
-function updateCachedTorrentDuration(infoHash, duration) {
-  if (!infoHash || !isFinite(duration) || duration <= 0) return;
+function updateCachedTorrentDuration(infoHash, duration, extra = null) {
+  if (!infoHash) return;
   const cache = loadTorrentMetaCache();
   const key = infoHash.toLowerCase();
-  if (!cache[key] || cache[key].duration === duration) return;
-  cache[key].duration = duration;
-  persistTorrentMetaCache();
+  if (!cache[key]) return;
+  let changed = false;
+  if (isFinite(duration) && duration > 0 && cache[key].duration !== duration) {
+    cache[key].duration = duration;
+    changed = true;
+  }
+  if (extra && typeof extra === 'object') {
+    const fileIndex = String(extra.fileIndex ?? 0);
+    cache[key].probes = cache[key].probes || {};
+    const prev = cache[key].probes[fileIndex];
+    const next = {
+      duration: isFinite(duration) && duration > 0 ? duration : (prev?.duration || 0),
+      videoCodec: extra.videoCodec || '',
+      audioCodec: extra.audioCodec || '',
+      needsTranscode: !!extra.needsTranscode,
+      is10Bit: !!extra.is10Bit
+    };
+    if (JSON.stringify(prev) !== JSON.stringify(next)) {
+      cache[key].probes[fileIndex] = next;
+      changed = true;
+    }
+  }
+  if (changed) persistTorrentMetaCache();
 }
 
 function extractInfoHash(source) {
@@ -541,9 +561,13 @@ function extractInfoHash(source) {
       if (match && /^[a-fA-F0-9]{40}$/.test(match[1])) {
         return match[1].toLowerCase();
       }
+      return null;
     }
     const parsed = parseTorrent(source);
-    if (parsed && typeof parsed.then === 'function') return null;
+    if (parsed && typeof parsed.then === 'function') {
+      parsed.catch(() => {});
+      return null;
+    }
     return parsed && parsed.infoHash ? parsed.infoHash.toLowerCase() : null;
   } catch (e) {
     return null;
@@ -711,6 +735,7 @@ async function addTorrent(torrentSource) {
       torrent = client.add(finalSource, {
         path: path.join(os.tmpdir(), 'webtorrent'),
         deselect: true,
+        strategy: 'sequential',
         announce: DEFAULT_TRACKERS
       });
       // Explicitly register all default trackers on live instance
@@ -1081,6 +1106,23 @@ class GrowingFileReader extends Readable {
 const activeTranscodes = new Map();
 const CACHE_DIR = path.join(__dirname, 'scratch', 'transcode_cache');
 
+function cleanHlsPartials(dir) {
+  if (!fs.existsSync(dir)) return 0;
+  let removed = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      removed += cleanHlsPartials(full);
+    } else if (entry.isFile() && entry.name.includes('.ts.part-')) {
+      try {
+        fs.unlinkSync(full);
+        removed++;
+      } catch (e) { /* ignore */ }
+    }
+  }
+  return removed;
+}
+
 function cleanCacheDir() {
   try {
     if (fs.existsSync(CACHE_DIR)) {
@@ -1094,6 +1136,11 @@ function cleanCacheDir() {
     } else {
       fs.mkdirSync(CACHE_DIR, { recursive: true });
       console.log('[TranscodeCache] Created cache directory.');
+    }
+    const hlsDir = path.join(__dirname, 'scratch', 'hls_cache');
+    const removedHlsParts = cleanHlsPartials(hlsDir);
+    if (removedHlsParts > 0) {
+      console.log(`[HLSCache] Cleaned ${removedHlsParts} stale partial segment file(s).`);
     }
   } catch (e) {
     console.error('[TranscodeCache] Error cleaning cache dir:', e.message);
@@ -1610,14 +1657,14 @@ app.get('/api/probe', async (req, res) => {
         probeArgs.push('-headers', `X-RawStream-FFmpeg: 1\r\nX-RawStream-Probe: 1\r\nUser-Agent: ${ua}\r\n`);
       }
       // Bound how much ffprobe reads before it finds the stream headers.
-      // Torrents need less: the probe must not spend a cold start downloading
-      // several megabytes that playback is waiting for.
-      probeArgs.push('-probesize', '5M', '-analyzeduration', '5M');
+      // 1080p/4K MP4s can carry 4-12 MB moov atoms, so allow 16M probesize.
+      const isTorrentProbe = resolvedUrl.includes('/api/torrent/stream');
+      probeArgs.push('-probesize', isTorrentProbe ? '16M' : '5M', '-analyzeduration', '5M');
       probeArgs.push('-of', 'json', resolvedUrl);
 
       // Increase timeout when probing a raw torrent stream because piece
       // retrieval can be slow; allow up to 90s for ffprobe to gather metadata.
-      const probeTimeout = resolvedUrl.includes('/api/torrent/stream') ? 90000 : 20000;
+      const probeTimeout = isTorrentProbe ? 90000 : 20000;
       const { stdout } = await execFilePromise(FFPROBE, probeArgs, { timeout: probeTimeout });
       const meta = JSON.parse(stdout);
       const video = meta.streams.find(s => s.codec_type === 'video');
@@ -1626,6 +1673,9 @@ app.get('/api/probe', async (req, res) => {
       const container   = meta.format.format_name || '';
       const videoCodec  = video ? video.codec_name : '';
       const audioCodec  = audio ? audio.codec_name : '';
+      const pixFmt      = video ? (video.pix_fmt || '') : '';
+      const profile     = video ? (video.profile || '') : '';
+      const is10Bit     = /10le|10be|12le|12be/i.test(pixFmt) || /\b10\b/.test(profile);
       // Container duration is preferred; some valid files put duration on the
       // individual streams (or nowhere). Fall back so the UI timer can show the
       // total instead of 00:00 on an otherwise-playable file.
@@ -1638,11 +1688,11 @@ app.get('/api/probe', async (req, res) => {
       const supportedAudioCodecs  = ['aac','mp3','opus','vorbis'];
 
       const containerSupported = supportedContainers.some(c => container.toLowerCase().includes(c));
-      const videoSupported     = supportedVideoCodecs.includes(videoCodec.toLowerCase());
+      const videoSupported     = supportedVideoCodecs.includes(videoCodec.toLowerCase()) && !is10Bit;
       const audioSupported     = supportedAudioCodecs.includes(audioCodec.toLowerCase());
       const needsTranscode     = !containerSupported || !videoSupported || !audioSupported;
 
-      const result = { needsTranscode, container, videoCodec, audioCodec, duration, videoSupported, audioSupported, containerSupported };
+      const result = { needsTranscode, container, videoCodec, audioCodec, pixFmt, profile, is10Bit, duration, videoSupported, audioSupported, containerSupported };
       // Cache successful probes for 10min; fallback (duration=0) for 30s to avoid
       // repeated ffprobe timeouts on slow torrents. A later probe can still refresh.
       const ttl = result.duration > 0 ? PROBE_CACHE_TTL_MS : PROBE_FALLBACK_TTL_MS;
@@ -1652,7 +1702,16 @@ app.get('/api/probe', async (req, res) => {
       try {
         const parsedProbe = new URL(resolvedUrl);
         const probeHash = parsedProbe.searchParams.get('infoHash');
-        if (probeHash) updateCachedTorrentDuration(probeHash, duration);
+        const probeFileIndex = parsedProbe.searchParams.get('fileIndex') || '0';
+        if (probeHash) {
+          updateCachedTorrentDuration(probeHash, duration, {
+            fileIndex: probeFileIndex,
+            videoCodec,
+            audioCodec,
+            needsTranscode,
+            is10Bit
+          });
+        }
       } catch (e) { /* not a torrent stream */ }
       return result;
     })();
@@ -1741,10 +1800,10 @@ function hlsSourceUrl(infoHash, fileIndex) {
   return `http://127.0.0.1:${PORT}/api/torrent/stream?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${encodeURIComponent(fileIndex)}`;
 }
 
-// The `_v3` suffix invalidates segments cached by earlier HLS output format
+// The `_v4` suffix invalidates segments cached by earlier HLS output format
 // changes so an upgraded server never serves a stale/bad segment.
 function hlsVariantKey(vcodec, acodec) {
-  return `${(vcodec || 'auto').toLowerCase()}_${(acodec || 'auto').toLowerCase()}_v3`;
+  return `${(vcodec || 'auto').toLowerCase()}_${(acodec || 'auto').toLowerCase()}_v4`;
 }
 
 // The cache key includes the exact start offset, not just the index. Segment
@@ -1769,10 +1828,24 @@ function hlsAudioArgs(acodec) {
   return ['-c:a', 'aac', '-b:a', '160k', '-ac', '2'];
 }
 
-async function withHlsSlot(fn) {
-  if (hlsActiveGenerations >= 2) {
-    await new Promise((resolve) => hlsWaiters.push(resolve));
+async function withHlsSlot(fn, signal) {
+  if (signal?.aborted) throw new Error('aborted');
+  if (hlsActiveGenerations >= 3) {
+    await new Promise((resolve, reject) => {
+      const entry = () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = hlsWaiters.indexOf(entry);
+        if (idx !== -1) hlsWaiters.splice(idx, 1);
+        reject(new Error('aborted'));
+      };
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      hlsWaiters.push(entry);
+    });
   }
+  if (signal?.aborted) throw new Error('aborted');
   hlsActiveGenerations += 1;
   try {
     return await fn();
@@ -1818,69 +1891,72 @@ function pruneHlsCache() {
   }, 2000);
 }
 
-async function generateHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec, cachePath }) {
-  // `-c:v copy` can only cut on keyframes, so it cannot produce uniform,
-  // contiguous segments from sources whose keyframes don't line up (extra or
-  // irregular IDR frames, short/long GOPs). A slight overlap in output
-  // timestamps makes players abort with "Parsed buffers not in DTS sequence",
-  // while a small gap is harmless. Only segment 0 can safely use copy: it
-  // starts on a keyframe and no previous segment can overlap it. Every later
-  // segment is re-encoded with an exact keyframe at the requested boundary,
-  // `-ss` accurate seek, and `-output_ts_offset`, giving uniform, contiguous
-  // timestamps no matter what keyframes the source really has. Trade-off: HLS
-  // on TV re-encodes to H.264/AAC; progressive playback (`?hls=0`) remains
-  // lossless. Re-encoding every segment on a home server is comfortably faster
-  // than realtime for 1080p.
-  const copyMode = start === 0;
+async function generateHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec, cachePath, signal }) {
+  // Always encode every HLS segment uniformly (H.264 High + Stereo AAC) with an
+  // exact keyframe at `start`. Copying segment 0 while encoding later segments
+  // mixes H.264 profiles and audio channel counts (e.g. 5.1 -> 2.0) and
+  // triggers MSE `bufferAppendError` in hls.js.
+  const copyMode = false;
 
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('aborted'));
+      return;
+    }
     fs.mkdirSync(path.dirname(cachePath), { recursive: true });
     const tmpPath = `${cachePath}.part-${process.pid}-${Date.now()}`;
     const out = fs.createWriteStream(tmpPath);
     const source = hlsSourceUrl(infoHash, fileIndex);
     const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
 
-    // MPEG-TS only carries H.264/HEVC (plus AAC/AC3/MP3). VP9/AV1 sources are
-    // remuxed to fMP4 by the progressive path instead.
     const args = [
       '-hide_banner', '-loglevel', 'error',
       '-fflags', '+genpts+fastseek',
-      '-probesize', '1M', '-analyzeduration', '1M',
-      // Seek a hair past the boundary for stream copy. Asking FFmpeg for a
-      // timestamp that is exactly on (or a millisecond before) the segment's
-      // keyframe makes it fall back to reading from byte 0 for some MP4s, which
-      // produces a double-length segment whose timestamps restart at zero —
-      // the player then fails with "Parsed buffers not in DTS sequence". A 10ms
-      // nudge avoids FFmpeg's read-from-zero fallback for some MP4s; accurate
-      // seek (the default) still trims to the requested boundary.
+      '-probesize', '8M', '-analyzeduration', '3M',
       '-ss', (start > 0 ? start + 0.01 : 0).toFixed(3),
       '-headers', `X-RawStream-FFmpeg: 1\r\nUser-Agent: ${ua}\r\n`,
       '-protocol_whitelist', FFMPEG_PROTOCOLS,
       '-i', source,
-      // `-c copy` can only cut on keyframes and stops a fraction past the cut
-      // point (B-frame reordering); the 0.35s margin keeps the tail from
-      // overlapping the next keyframe. Re-encoded segments are frame-exact; a
-      // hair under `length` avoids emitting a frame that belongs to the next
-      // segment.
       '-t', (copyMode ? Math.max(0.2, length - 0.35) : Math.max(0.2, length - 0.06)).toFixed(3),
       '-map', '0:v:0', '-map', '0:a:0?',
       ...(copyMode
         ? ['-c:v', 'copy', ...hlsAudioArgs(acodec)]
-        // Re-encoded segment: `-ss` accurate seek + x264 IDR at output start.
-        : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
-           '-pix_fmt', 'yuv420p',
-           '-c:a', 'aac', '-b:a', '160k', '-ac', '2']),
-      // Keep PTS continuous across independently generated segments, otherwise
-      // every segment restarts at 0 and players see a timestamp jump.
+        : ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
+           '-profile:v', 'high', '-level:v', '4.1', '-crf', '21',
+           '-pix_fmt', 'yuv420p', '-threads', '0',
+           '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-af', 'aresample=async=1']),
       '-output_ts_offset', start.toFixed(3),
       '-muxdelay', '0', '-muxpreload', '0',
       '-max_muxing_queue_size', '1024',
       '-f', 'mpegts', 'pipe:1'
     ];
 
-    console.log(`[HLS] Generating segment ${index} (${start.toFixed(1)}s +${length.toFixed(1)}s) v=${vcodec || '?'} a=${acodec || '?'} ${copyMode ? 'copy' : 'encode'}`);
+    console.log(`[HLS] Generating segment ${index} (${start.toFixed(1)}s +${length.toFixed(1)}s) v=${vcodec || '?'} a=${acodec || '?'} encode`);
     const ff = spawn(FFMPEG, args);
     let stderr = '';
+    let settled = false;
+    let abortedReason = null;
+
+    const cleanup = () => {
+      clearTimeout(segTimer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+
+    const killFf = (reason) => {
+      if (settled) return;
+      abortedReason = reason;
+      try { ff.kill('SIGKILL'); } catch (e) {}
+      try { out.destroy(); } catch (e) {}
+      try { fs.unlinkSync(tmpPath); } catch (e) {}
+    };
+
+    const onAbort = () => killFf('client disconnected');
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    // Bound segment generation so a stalled torrent piece never holds an HLS
+    // worker slot indefinitely.
+    const segTimer = setTimeout(() => killFf('segment timeout (45s)'), 45000);
+
     ff.stdout.pipe(out);
 
     ff.stderr.on('data', (chunk) => {
@@ -1889,13 +1965,26 @@ async function generateHlsSegment({ infoHash, fileIndex, index, start, length, v
     });
 
     ff.on('error', (err) => {
+      cleanup();
+      if (settled) return;
+      settled = true;
       try { out.destroy(); } catch (e) {}
       try { fs.unlinkSync(tmpPath); } catch (e) {}
       reject(err);
     });
 
     ff.on('close', (code) => {
+      cleanup();
+      if (settled) return;
+      if (abortedReason) {
+        settled = true;
+        try { fs.unlinkSync(tmpPath); } catch (e) {}
+        reject(new Error(`HLS segment ${index} cancelled: ${abortedReason}`));
+        return;
+      }
       out.end(() => {
+        if (settled) return;
+        settled = true;
         let size = 0;
         try { size = fs.statSync(tmpPath).size; } catch (e) { size = 0; }
         if (code === 0 && size > 0) {
@@ -1981,19 +2070,48 @@ function probeHlsGop(filePath) {
 }
 
 // Generate (or reuse) one segment. Dedupes concurrent requests for the same
-// byte range and caps how many FFmpeg remuxes run at once on the small host.
-async function ensureHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec }) {
+// byte range, tracks active HTTP listeners so orphaned FFmpeg jobs abort on
+// client disconnect, and caps concurrent remuxes.
+async function ensureHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec, res }) {
   const variant = hlsVariantKey(vcodec, acodec);
   const cachePath = hlsSegmentPath(infoHash, fileIndex, variant, index, start);
   if (fs.existsSync(cachePath)) return cachePath;
 
-  let job = hlsInflight.get(cachePath);
-  if (!job) {
-    job = withHlsSlot(() => generateHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec, cachePath }));
-    hlsInflight.set(cachePath, job);
-    job.finally(() => hlsInflight.delete(cachePath)).catch(() => {});
+  let entry = hlsInflight.get(cachePath);
+  if (!entry) {
+    const controller = new AbortController();
+    const job = withHlsSlot(
+      () => generateHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec, cachePath, signal: controller.signal }),
+      controller.signal
+    );
+    entry = { job, controller, listeners: 0 };
+    hlsInflight.set(cachePath, entry);
+    job.finally(() => {
+      if (hlsInflight.get(cachePath) === entry) hlsInflight.delete(cachePath);
+    }).catch(() => {});
   }
-  return job;
+
+  entry.listeners += 1;
+  let released = false;
+  const releaseListener = () => {
+    if (released) return;
+    released = true;
+    entry.listeners = Math.max(0, entry.listeners - 1);
+    if (entry.listeners === 0) {
+      entry.controller.abort();
+    }
+  };
+  const onResClose = () => {
+    if (res && !res.writableEnded) releaseListener();
+  };
+  if (res) res.once('close', onResClose);
+  try {
+    return await entry.job;
+  } finally {
+    if (res) res.removeListener('close', onResClose);
+    released = true;
+    entry.listeners = Math.max(0, entry.listeners - 1);
+  }
 }
 
 app.get('/api/hls/playlist.m3u8', async (req, res) => {
@@ -2008,10 +2126,6 @@ app.get('/api/hls/playlist.m3u8', async (req, res) => {
 
   if (!/^[a-f0-9]{40}$/.test(infoHash)) {
     res.status(400).send('#EXTM3U\n#EXT-X-ERROR: invalid infoHash\n');
-    return;
-  }
-  if (['vp8', 'vp9', 'av1'].includes(vcodec)) {
-    res.status(415).send('#EXTM3U\n#EXT-X-ERROR: codec cannot be remuxed to MPEG-TS\n');
     return;
   }
 
@@ -2049,44 +2163,9 @@ app.get('/api/hls/playlist.m3u8', async (req, res) => {
     segmentSeconds = parseFloat(req.query.seg);
   }
   if (!(Number.isFinite(segmentSeconds) && segmentSeconds > 0)) {
-    if (fs.existsSync(seg0Path)) {
-      segmentSeconds = await probeHlsSegmentDuration(seg0Path);
-    }
-    if (!(Number.isFinite(segmentSeconds) && segmentSeconds > 0)) {
-      // Prepare the first segment now. Asking for only 5s forces FFmpeg to
-      // finish the current GOP (it cannot cut mid-GOP with `-c:v copy`), so the
-      // resulting segment spans exactly one keyframe interval. Measuring that
-      // interval gives a segment size every later `-ss` lands on a keyframe.
-      try {
-        // 12s is longer than the GOP of nearly every WEBRip, so the first
-        // segment contains at least two keyframes and reveals the real GOP.
-        // Long-GOP sources (some animation/AV1-style encodes) need a longer
-        // probe, so retry with 30s and 60s before giving up.
-        let gop = 0;
-        for (const probeLength of [12, 30, 60]) {
-          await ensureHlsSegment({ infoHash, fileIndex, index: 0, start: 0, length: probeLength, vcodec, acodec });
-          gop = await probeHlsGop(seg0Path);
-          if (Number.isFinite(gop) && gop > 0) break;
-          try { fs.unlinkSync(seg0Path); } catch (e) { /* ignore */ }
-        }
-        if (Number.isFinite(gop) && gop > 0) {
-          segmentSeconds = gop;
-          // Re-cut the cached first segment to exactly one GOP so its EXTINF
-          // and the following segments line up on keyframes.
-          const seg0Duration = await probeHlsSegmentDuration(seg0Path);
-          if (Math.abs(seg0Duration - gop) > 0.5) {
-            try { fs.unlinkSync(seg0Path); } catch (e) { /* ignore */ }
-            await ensureHlsSegment({ infoHash, fileIndex, index: 0, start: 0, length: gop, vcodec, acodec });
-          }
-        } else {
-          segmentSeconds = await probeHlsSegmentDuration(seg0Path);
-        }
-      } catch (err) {
-        console.warn('[HLS] First segment failed:', err.message);
-        res.status(415).send('#EXTM3U\n#EXT-X-ERROR: cannot remux\n');
-        return;
-      }
-    }
+    // Every segment is re-encoded with exact boundary keyframes, so uniform
+    // fixed-duration segments work immediately with zero startup GOP probe.
+    segmentSeconds = HLS_SEGMENT_SECONDS;
   }
   if (!(Number.isFinite(segmentSeconds) && segmentSeconds > 0)) segmentSeconds = 6;
   segmentSeconds = Math.min(20, Math.max(2, segmentSeconds));
@@ -2119,7 +2198,6 @@ app.get('/api/hls/playlist.m3u8', async (req, res) => {
     lines.push(`segment.ts?${query.toString()}`);
   }
   lines.push('#EXT-X-ENDLIST');
-  try { res.flushHeaders(); } catch (e) {}
   res.send(lines.join('\n') + '\n');
   console.log(`[HLS] Playlist ${infoHash}/${fileIndex}: ${segmentCount} segments @ ${segmentSeconds.toFixed(2)}s, ${duration.toFixed(1)}s, variant=${variant}`);
 });
@@ -2133,11 +2211,6 @@ app.get('/api/hls/segment.ts', async (req, res) => {
 
   if (!/^[a-f0-9]{40}$/.test(infoHash) || !Number.isFinite(index) || index < 0) {
     res.status(400).end();
-    return;
-  }
-  if (['vp8', 'vp9', 'av1'].includes(vcodec)) {
-    // Not representable in MPEG-TS; let the player use progressive/fMP4.
-    res.status(415).end();
     return;
   }
 
@@ -2166,9 +2239,11 @@ app.get('/api/hls/segment.ts', async (req, res) => {
   const length = Math.min(segmentSeconds, duration - start);
 
   try {
-    const cachePath = await ensureHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec });
+    const cachePath = await ensureHlsSegment({ infoHash, fileIndex, index, start, length, vcodec, acodec, res });
+    if (res.writableEnded || req.destroyed) return;
     serveHlsFile(req, res, cachePath);
   } catch (err) {
+    if (req.destroyed || err.message.includes('cancelled') || err.message.includes('aborted')) return;
     console.error(`[HLS] Segment ${infoHash}/${fileIndex}/${index} error:`, err.message);
     if (!res.headersSent) res.status(502).end();
   }
@@ -2229,13 +2304,16 @@ app.get('/api/stream', async (req, res) => {
 
     const isSeeking = startT && startT !== '0';
     const isTorrentStream = resolvedUrl.includes('/api/torrent/stream');
-    const sourceVideoCodec = (vcodec || '').toLowerCase();
-    const sourceAudioCodec = (acodec || '').toLowerCase();
+    const cachedProbeEntry = getProbeCache(resolvedUrl);
+    const cachedProbeMeta = cachedProbeEntry?.value || null;
+    const sourceVideoCodec = (vcodec || cachedProbeMeta?.videoCodec || '').toLowerCase();
+    const sourceAudioCodec = (acodec || cachedProbeMeta?.audioCodec || '').toLowerCase();
+    const is10Bit = !!cachedProbeMeta?.is10Bit;
     // Seeking must NOT force a full re-encode. On a free 0.1-CPU host a 1080p
     // libx264 encode can never keep up with realtime playback, which is why
     // every forward seek used to stall forever. Input-side `-ss` + stream copy
     // is fast and keeps timestamps aligned.
-    const canCopyVideo = !unsupportedVideo.includes(sourceVideoCodec);
+    const canCopyVideo = !unsupportedVideo.includes(sourceVideoCodec) && !is10Bit;
     const canCopyAudio = !unsupportedAudio.includes(sourceAudioCodec);
 
     let vopts = [];
@@ -2244,21 +2322,13 @@ app.get('/api/stream', async (req, res) => {
     } else if (targetQuality === '480p') {
       vopts = ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '23', '-g', '24', '-threads', '0', '-vf', 'scale=-2:480', '-pix_fmt', 'yuv420p', '-b:v', '800k', '-maxrate', '1200k', '-bufsize', '1800k'];
     } else if (isTorrentStream) {
-      // HF-proven approach: REMUX (stream-copy) torrent video by default.
-      // Re-encoding 1080p HEVC on a free 0.1-CPU box can never keep up and is
-      // the reason playback stalls. Modern browsers (incl. macOS Chrome/Safari)
-      // decode HEVC/H.264 via platform decoders, so copy + remux is the fix.
-      // Only re-encode codecs no browser can decode at all.
-      // BUT: HEVC Main 10 (10-bit) is NOT supported by browsers - must transcode.
-      const hardUnsupported = ['vc1', 'mpeg2video', 'theora'];
-      const isHevc = sourceVideoCodec === 'hevc' || sourceVideoCodec === 'h265';
-      const isHevc10bit = isHevc && (req.query.pix_fmt?.includes('10') || req.query.profile?.includes('main 10') || sourceVideoCodec === 'hevc');
-      // Since we can't easily detect 10-bit from query params, default HEVC to transcode for safety
-      // because most torrent HEVC is Main 10 (10-bit) which browsers can't play
-      const canRemux = !hardUnsupported.includes(sourceVideoCodec) && !isHevc;
+      // Stream-copy 8-bit browser-compatible video (H.264/VP8/VP9/AV1) and
+      // re-encode HEVC, 10-bit H.264, MPEG-4, VC-1, MPEG-2, Theora, etc.
+      const hardUnsupported = ['vc1', 'mpeg2video', 'theora', 'mpeg4', 'msmpeg4', 'msmpeg4v3', 'vp6', 'hevc', 'h265'];
+      const canRemux = !hardUnsupported.includes(sourceVideoCodec) && !is10Bit;
       vopts = canRemux
         ? ['-c:v', 'copy']
-        : ['-c:v', 'libx264', '-preset', 'ultrafast', '-profile:v', 'high', '-level:v', '4.1', '-crf', '23', '-pix_fmt', 'yuv420p', '-g', '24', '-sc_threshold', '0'];
+        : ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-profile:v', 'high', '-level:v', '4.1', '-crf', '22', '-pix_fmt', 'yuv420p', '-g', '48', '-sc_threshold', '0', '-threads', '0'];
     } else if (canCopyVideo) {
       // Source is already a browser-compatible codec (h264/vp8/vp9/av1) — just remux, don't re-encode.
       // This reduces CPU usage by ~95% and eliminates transcoding bottleneck.
@@ -2266,6 +2336,7 @@ app.get('/api/stream', async (req, res) => {
     } else {
       vopts = ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '23', '-g', '24', '-threads', '0', '-pix_fmt', 'yuv420p'];
     }
+    const isVideoCopy = vopts[0] === '-c:v' && vopts[1] === 'copy';
 
     // Torrent metadata may be unavailable or may describe only the container.
     // Always encode torrent audio as AAC so AC3/DTS/TrueHD tracks cannot become
@@ -2274,7 +2345,7 @@ app.get('/api/stream', async (req, res) => {
       ? ['-c:a', 'copy']
       : ['-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-af', 'aresample=async=1'];
 
-    const cacheKey = crypto.createHash('md5').update(`${resolvedUrl}_${targetQuality}_${startT}_${vcodec || ''}_${acodec || ''}`).digest('hex');
+    const cacheKey = crypto.createHash('md5').update(`${resolvedUrl}_${targetQuality}_${startT}_${sourceVideoCodec}_${sourceAudioCodec}_${is10Bit ? '10' : '8'}`).digest('hex');
     const cachePath = path.join(CACHE_DIR, `${cacheKey}.mp4`);
     // Identifies the same source regardless of seek position. Used to retire the
     // previous seek transcode so repeated seeks do not accumulate FFmpeg
@@ -2305,18 +2376,18 @@ app.get('/api/stream', async (req, res) => {
         activeTranscodes.delete(victimKey);
       }
       let ffArgs = [];
+      const syncArgs = isVideoCopy ? [] : ['-vsync', 'cfr'];
       if (isTorrentStream) {
         ffArgs = [
           '-fflags', '+genpts+fastseek',
-          '-probesize', '512k',
-          '-analyzeduration', '1M',
+          '-probesize', '8M',
+          '-analyzeduration', '3M',
           ...(startT && startT !== '0' ? ['-ss', startT] : []),
           '-headers', `X-RawStream-FFmpeg: 1\r\nUser-Agent: ${ua}\r\n`,
           '-protocol_whitelist', FFMPEG_PROTOCOLS, '-i', resolvedUrl,
           ...vopts, ...aopts,
           '-avoid_negative_ts', 'make_zero',
-          '-async', '1',
-          '-vsync', 'cfr',
+          ...syncArgs,
           '-f', 'mp4',
           '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom',
           '-frag_duration', '100000',
@@ -2326,8 +2397,8 @@ app.get('/api/stream', async (req, res) => {
         // Torrent streams are the latency-critical path: only read enough of
         // the header to identify the streams before writing the first fragment.
         // (Codec/extradata lives in the first few KB for MP4/MKV.)
-        const probeSize = isTorrentStream ? '256k' : '512k';
-        const analyzeDuration = isTorrentStream ? '500k' : '1M';
+        const probeSize = '512k';
+        const analyzeDuration = '1M';
         const inputArgs = ['-fflags', '+genpts', '-probesize', probeSize, '-analyzeduration', analyzeDuration];
         if (startT && startT !== '0') {
           inputArgs.push('-ss', startT);
@@ -2336,8 +2407,8 @@ app.get('/api/stream', async (req, res) => {
           inputArgs.push('-reconnect', '1', '-reconnect_at_eof', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
         }
         ffArgs = isLocal
-          ? [...inputArgs, '-protocol_whitelist', FFMPEG_PROTOCOLS, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', '-async', '1', '-vsync', 'cfr', '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-']
-          : [...inputArgs, '-headers', `X-RawStream-FFmpeg: 1\r\nUser-Agent: ${ua}\r\n`, '-protocol_whitelist', FFMPEG_PROTOCOLS, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', '-async', '1', '-vsync', 'cfr', '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-'];
+          ? [...inputArgs, '-protocol_whitelist', FFMPEG_PROTOCOLS, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', ...syncArgs, '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-']
+          : [...inputArgs, '-headers', `X-RawStream-FFmpeg: 1\r\nUser-Agent: ${ua}\r\n`, '-protocol_whitelist', FFMPEG_PROTOCOLS, '-i', resolvedUrl, ...vopts, ...aopts, '-avoid_negative_ts', 'make_zero', ...syncArgs, '-f', 'mp4', '-movflags', 'empty_moov+frag_keyframe+default_base_moof+frag_custom', '-frag_duration', '100000', '-'];
       }
 
       console.log(`[TranscodeCache] Starting new FFmpeg for cacheKey: ${cacheKey}. Args:`, ffArgs.join(' '));
@@ -2396,13 +2467,17 @@ app.get('/api/stream', async (req, res) => {
     res.setHeader('Content-Type', 'video/mp4');
     res.setHeader('Cache-Control', 'no-cache');
 
-    if (rangeHeader && (startByte > 0 || endByte !== null)) {
+    if (rangeHeader && (startByte > 0 || (endByte !== null && endByte >= startByte))) {
+      const effectiveTotal = active.finished ? active.bytesWritten : '*';
+      const end = endByte !== null
+        ? endByte
+        : (active.finished && active.bytesWritten > startByte ? active.bytesWritten - 1 : startByte + 32 * 1024 * 1024 - 1);
       res.status(206);
-      const end = endByte !== null ? endByte : startByte + 1000000000;
-      res.setHeader('Content-Range', `bytes ${startByte}-${end}/*`);
+      res.setHeader('Content-Range', `bytes ${startByte}-${end}/${effectiveTotal}`);
     } else {
       res.status(200);
     }
+    try { res.flushHeaders(); } catch (e) {}
 
     console.log(`[TranscodeCache] Serving cacheKey: ${cacheKey}, range: ${rangeHeader || 'full'}`);
 
@@ -2533,10 +2608,15 @@ app.all('/api/torrent/info', async (req, res) => {
     const cached = getCachedTorrentMeta(requestedHash);
     if (cached) {
       console.log(`[TorrentInfo] Cache hit for ${requestedHash} — returning instantly`);
+      const requestedLower = requestedHash.toLowerCase();
+      if (!activeTorrents.has(requestedLower) && !pendingTorrentAdds.has(requestedLower)) {
+        void addTorrent(torrentSource).catch(() => {});
+      }
       res.json({
         name: cached.name,
         infoHash: cached.infoHash || requestedHash,
         duration: cached.duration || 0,
+        probes: cached.probes || null,
         files: cached.files,
         cached: true,
         metaSource: 'meta-cache'
@@ -2599,6 +2679,12 @@ app.get('/api/torrent/status', (req, res) => {
     // flight. Tell the client it is being added instead of 404 so it does not
     // tear down the request that is doing the work.
     if (pendingTorrentAdds.has(hash)) {
+      res.status(202).json({ status: 'adding', infoHash: hash });
+      return;
+    }
+    loadTorrentSources();
+    if (torrentSources.has(hash) || getCachedTorrentMeta(hash)) {
+      void addTorrent(torrentSources.get(hash) || hash).catch(() => {});
       res.status(202).json({ status: 'adding', infoHash: hash });
       return;
     }
@@ -2966,32 +3052,40 @@ app.get('/api/torrent/stream', async (req, res) => {
       }
     }
 
+    // Create the read stream FIRST and drop FileIterator's whole-file selection
+    // when using a bounded window, BEFORE applying our high-priority playback
+    // window. Otherwise torrent._deselect() wipes out the pieces we just selected!
+    const useBoundedWindow = isFfmpeg;
+    const stream = file.createReadStream({ start, end: servedEnd });
+
+    if (useBoundedWindow) {
+      // FileIterator selected the whole [startPiece..servedEndPiece] range at
+      // priority 1. For FFmpeg that range is the entire remainder of the file,
+      // so drop it and rely on the bounded window below plus the iterator's
+      // on-demand critical reads.
+      try {
+        if (typeof torrent._deselect === 'function') {
+          torrent._deselect(startPiece, servedEndPiece, true);
+        }
+      } catch (err) { /* private API; harmless if unavailable */ }
+    }
+
     // If MP4 has moov at end, serve directly instead of redirecting to transcode.
     // Modern browsers can fetch the moov atom from the end via range requests.
-    // Transcoding on Cloudflare free tier times out (60s limit) for large files.
     if (moovEndPiece != null && start === 0) {
-      console.log('[TorrentStream] Non-faststart MP4 detected — serving directly (browser will fetch moov from end via range requests)');
-      // Prioritize a window around the moov atom piece. The moov atom may span a
-      // piece boundary and the piece calculation can be off by one, so a small
-      // window improves the chance the moov data is available quickly for
-      // playback to start without waiting for the whole tail.
+      console.log('[TorrentStream] Non-faststart MP4 detected — prioritizing moov window for fast start');
       try {
         const moovWindowStart = Math.max(0, moovEndPiece - 2);
-        const moovWindowEnd = Math.min(lastPiece, moovEndPiece + 2);
+        const moovWindowEnd = Math.min(fileEndPiece, Math.max(moovEndPiece + 2, Math.floor((fileOffset + (torrent._rsMp4Layout?.moovOffset || 0) + 16 * 1024 * 1024) / pieceLength)));
         torrent.select(moovWindowStart, moovWindowEnd, priorityHigh);
         console.log(`[TorrentStream] Prioritized moov window pieces ${moovWindowStart}-${moovWindowEnd} for non-faststart MP4`);
       } catch (err) {
         console.error('[TorrentStream] Failed to select moov window:', err.message);
       }
-      // Continue to serve the file directly below
     }
 
     // ── Prioritize first pieces for immediate playback start ──────────────────────
-    // The first few pieces contain MP4 ftyp/moov/mdat headers needed to begin playback.
-    // If they're not fully downloaded, the browser will stall. Select them at highest
-    // priority when the stream is first requested (start === 0).
     if (start === 0 && !isFfmpeg && !isProbe) {
-      // How many initial pieces to prioritize - covers first ~1MB typically
       const firstPiecesToPrioritize = Math.min(5, servedEndPiece - startPiece + 1);
       for (let i = 0; i < firstPiecesToPrioritize; i++) {
         const pieceIdx = startPiece + i;
@@ -3006,12 +3100,6 @@ app.get('/api/torrent/stream', async (req, res) => {
       console.log(`[TorrentStream] Prioritized first ${firstPiecesToPrioritize} pieces (${startPiece}-${startPiece + firstPiecesToPrioritize - 1}) for immediate playback`);
     }
 
-    // Only FFmpeg needs the full-range guard: its FileIterator selects the whole
-    // remaining file. Browsers are already bounded to a 32MB chunk, so the
-    // iterator's own selection is exactly the right size and must be kept — it
-    // is what gives the torrent engine a healthy number of pieces to request.
-    const useBoundedWindow = isFfmpeg;
-
     // Bounded sliding window of pieces kept ahead of the read cursor.
     let windowStart = startPiece;
     let windowEnd = Math.min(
@@ -3021,6 +3109,9 @@ app.get('/api/torrent/stream', async (req, res) => {
     try {
       const immediateEnd = Math.min(servedEndPiece, Math.floor((absStart + 8 * 1024 * 1024) / pieceLength));
       torrent.select(startPiece, immediateEnd, priorityHigh);
+      if (!isProbe && typeof torrent.critical === 'function') {
+        torrent.critical(startPiece, Math.min(servedEndPiece, startPiece + 1));
+      }
       if (windowEnd > immediateEnd) torrent.select(immediateEnd + 1, windowEnd, priorityLow);
     } catch (err) {
       console.error('[TorrentStream] Failed to select lookahead range:', err.message);
@@ -3032,43 +3123,22 @@ app.get('/api/torrent/stream', async (req, res) => {
       if (start < 8 * 1024 * 1024) {
         torrent.select(fileStartPiece, Math.min(lastPiece, fileStartPiece + 8), priorityHigh);
       }
-      // Never blindly prefetch the file tail. Faststart MP4s keep the moov at
-      // the front, so pulling the last pieces wastes tens of MB the first
-      // frames need. Instead: for MP4/MOV, wait for the opening bytes (which
-      // playback already selects), classify the box order, and only if the
-      // moov is at the end select the exact range from the moov to EOF at a
-      // priority above the playback window. MKV/AVI/WebM indexes are only
-      // needed for seeking, so they are warmed after startup at low priority.
       if (!isProbe && needsEndPieces && endPieceMissing && start === 0) {
         if (indexNeededToStart) {
           scheduleMp4LayoutCheck(torrent, fileOffset, file.length, fileEndPiece, priorityHigh);
         } else {
-          const tailStart = Math.max(0, fileEndPiece - 6);
+          const tailStart = Math.max(0, fileEndPiece - 4);
           setTimeout(() => {
             try {
               if (torrent.destroyed) return;
               if (torrent.bitfield && torrent.bitfield.get(fileEndPiece)) return;
-              torrent.select(tailStart, fileEndPiece, 5);
+              torrent.select(tailStart, fileEndPiece, 100);
             } catch (e) { /* torrent may be gone */ }
-          }, 2000);
+          }, 1200);
         }
       }
     } catch (err) {
       console.error('[TorrentStream] Failed to select index pieces:', err.message);
-    }
-
-    const stream = file.createReadStream({ start, end: servedEnd });
-
-    if (useBoundedWindow) {
-      // FileIterator selected the whole [startPiece..servedEndPiece] range at
-      // priority 1. For FFmpeg that range is the entire remainder of the file,
-      // so drop it and rely on the bounded window above plus the iterator's
-      // on-demand critical reads.
-      try {
-        if (typeof torrent._deselect === 'function') {
-          torrent._deselect(startPiece, servedEndPiece, true);
-        }
-      } catch (err) { /* private API; harmless if unavailable */ }
     }
 
     let bytesRead = 0;

@@ -123,8 +123,11 @@ export default function Controls({
   };
 
   // Timeline Progress Scrubber
-  const handleProgressInput = (e) => {
+  const handleProgressPointerDown = () => {
     isDraggingProgressRef.current = true;
+  };
+
+  const handleProgressInput = (e) => {
     const pct = parseFloat(e.target.value);
     setProgressPercent(pct);
     prefetchSeekTarget(pct);
@@ -212,6 +215,20 @@ export default function Controls({
     return () => video.removeEventListener('timeupdate', handleTimeUpdate);
   }, [currentVideo, mediaDuration, needsTranscode, transcodeStartTime, selectedQuality, isHls]);
 
+  // Reset drag lock and sync volume/mute when video changes or pointer releases
+  useEffect(() => {
+    isDraggingProgressRef.current = false;
+    const clearDrag = () => { isDraggingProgressRef.current = false; };
+    window.addEventListener('pointerup', clearDrag);
+    window.addEventListener('mouseup', clearDrag);
+    window.addEventListener('touchend', clearDrag);
+    return () => {
+      window.removeEventListener('pointerup', clearDrag);
+      window.removeEventListener('mouseup', clearDrag);
+      window.removeEventListener('touchend', clearDrag);
+    };
+  }, [currentVideo]);
+
   // Sync volume state with native video element (e.g. keyboard shortcuts via Player.jsx)
   useEffect(() => {
     const video = videoRef.current;
@@ -229,6 +246,7 @@ export default function Controls({
       }
     };
 
+    syncVolumeState();
     video.addEventListener('volumechange', syncVolumeState);
     return () => video.removeEventListener('volumechange', syncVolumeState);
   }, [currentVideo]);
@@ -246,9 +264,10 @@ export default function Controls({
     const video = videoRef.current;
     if (!video) return;
     const vol = parseFloat(e.target.value);
+    video.muted = vol === 0;
     video.volume = vol;
     setVolume(vol);
-    volumeMemoryRef.current = vol;
+    if (vol > 0) volumeMemoryRef.current = vol;
     setIsMuted(vol === 0);
   };
 
@@ -256,14 +275,14 @@ export default function Controls({
     const video = videoRef.current;
     if (!video) return;
 
-    if (isMuted) {
+    if (video.muted || isMuted || video.volume === 0) {
       const restore = volumeMemoryRef.current > 0.05 ? volumeMemoryRef.current : 1;
+      video.muted = false;
       video.volume = restore;
       setVolume(restore);
       setIsMuted(false);
     } else {
-      video.volume = 0;
-      setVolume(0);
+      video.muted = true;
       setIsMuted(true);
     }
   };
@@ -647,6 +666,9 @@ export default function Controls({
           max="100" 
           value={progressPercent} 
           step="0.1" 
+          onPointerDown={handleProgressPointerDown}
+          onMouseDown={handleProgressPointerDown}
+          onTouchStart={handleProgressPointerDown}
           onChange={handleProgressChange}
           onInput={handleProgressInput}
           onMouseMove={handleProgressHover}

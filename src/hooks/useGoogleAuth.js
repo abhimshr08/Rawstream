@@ -18,6 +18,8 @@ export function useGoogleAuth(apiBaseUrl = '', fetchFn = fetch) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const tokenClientRef = useRef(null);
+  const fetchFnRef = useRef(fetchFn);
+  fetchFnRef.current = fetchFn;
 
   // Load client ID from localStorage, environment, or backend config endpoint at runtime
   useEffect(() => {
@@ -34,7 +36,8 @@ export function useGoogleAuth(apiBaseUrl = '', fetchFn = fetch) {
     }
 
     // Fallback: Fetch from backend /api/config
-    // Use custom fetch function (e.g., fetchWithNgrok for ngrok tunnels)
+    // Use custom fetch function (e.g., fetchWithTunnel) via ref so inline
+    // renders in the parent do not re-trigger /api/config storms.
     // Skip when apiBaseUrl is empty (e.g. before backend URL resolves on static hosts)
     if (!apiBaseUrl) return;
     const headers = new Headers({});
@@ -42,7 +45,7 @@ export function useGoogleAuth(apiBaseUrl = '', fetchFn = fetch) {
     if (url.includes('.ngrok-free.dev') || url.includes('.ngrok.io')) {
       headers.set('ngrok-skip-browser-warning', 'true');
     }
-    fetchFn(url, { headers })
+    fetchFnRef.current(url, { headers })
       .then(res => res.json())
       .then(data => {
         if (data.googleClientId) {
@@ -50,7 +53,7 @@ export function useGoogleAuth(apiBaseUrl = '', fetchFn = fetch) {
         }
       })
       .catch(err => console.error('Failed to fetch runtime client ID:', err));
-  }, [apiBaseUrl, fetchFn]);
+  }, [apiBaseUrl]);
 
   // Returns true if we have a valid non-expired token
   const isValid = !!(token && Date.now() < expiry);
