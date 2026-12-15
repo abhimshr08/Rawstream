@@ -621,6 +621,17 @@ body.is-fullscreen-active {
 }
 .player-placeholder h2, .player-placeholder h3 { color: #f6f5f1; }
 .player-placeholder p { color: rgba(246, 245, 241, 0.55); font-size: 0.85rem; }
+
+/* Stacking contract for the stage:
+   0  ambient glow + idle placeholder (background layers)
+   1  the <video> itself
+   2+ overlays, resume prompt, controls
+   Error screens keep the higher .player-placeholder stacking from styles.css
+   so they stay visible, while the idle placeholder (#player-placeholder) can
+   never paint over playing media even if a stale idle flag slips through. */
+#player-placeholder { z-index: 0; }
+.player-container #video-element { position: relative; z-index: 1; }
+.player-container .video-controls { z-index: 20; }
 .play-overlay { background: transparent !important; }
 .large-play-btn {
   width: 72px;

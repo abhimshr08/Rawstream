@@ -404,6 +404,10 @@ export default function App() {
     clearTorrentPolling();
     if (clearVideo) {
       setCurrentVideo(null);
+      setMediaDuration(0);
+      setNeedsTranscode(false);
+      setVcodec('');
+      setAcodec('');
     }
     setTorrentStats(null);
     setActiveTorrentInfo(null);

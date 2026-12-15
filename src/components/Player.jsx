@@ -211,6 +211,11 @@ export default function Player({
   const [cachedRanges, setCachedRanges] = useState([]);
   const [showPlaceholder, setShowPlaceholder] = useState(true);
   const [videoError, setVideoError] = useState(null);
+  // Mirror of the <video> element's actual media state. The idle placeholder
+  // must never be driven by a stale boolean alone: currentSrc/readyState are
+  // the source of truth for whether the stage is genuinely empty.
+  const [attachedMediaSrc, setAttachedMediaSrc] = useState('');
+  const [videoReadyState, setVideoReadyState] = useState(0);
   const [torrentReady, setTorrentReady] = useState(false);
   const [forceServerTranscode, setForceServerTranscode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -232,6 +237,19 @@ export default function Player({
   const hlsRef = useRef(null);
   const hlsActiveRef = useRef(false);
   const hlsFallbackRef = useRef(false);
+
+  // Idle is a *derived* condition, never a standalone flag: the stage is only
+  // empty when there is no selected stream, no attached media source, no
+  // playable frames, and playback is not active. This prevents a stale
+  // placeholder from covering a video that is already playing (e.g. after an
+  // account switch).
+  const hasActiveMedia =
+    !!currentVideo?.streamUrl ||
+    !!attachedMediaSrc ||
+    isPlaying ||
+    videoReadyState >= 2;
+  const isIdleStage = showPlaceholder && !hasActiveMedia && !videoError;
+  const showIdlePlaceholder = isIdleStage && !playerLoading;
   const isTvBrowser = typeof navigator !== 'undefined' && (
     /SmartTV|Tizen|WebOS|LG\sBrowser|LG\sTV|JioSphere|Jio\sSphere|JioPages|Jio\sPages|SamsungTV|SonyTV|AppleTV|Panasonic|Philips|Viera|Roku|Opera\sTV|NetCast|DuneHD|Vizio/i.test(navigator.userAgent)
   );
@@ -734,7 +752,7 @@ export default function Player({
         case ' ':
         case 'Spacebar':
           e.preventDefault();
-          if (!video || showPlaceholder) return;
+          if (!video || (!currentVideo && !video.currentSrc)) return;
           // Ignore Space when resume prompt is open - user must explicitly choose Resume/Start Over
           if (showResumePrompt) return;
           if (video.paused) {
@@ -963,6 +981,89 @@ export default function Player({
       recoveryListenersRef.current = null;
     }
   };
+
+  // Take the <video> element fully out of playback and drop any HLS session.
+  // Used when the user signs out, switches accounts, or clears the stream:
+  // the previous account's media must stop immediately instead of continuing
+  // underneath the idle/auth UI.
+  const teardownPlayback = (reason = 'reset') => {
+    logDebug(`[Player] Tearing down playback (${reason}).`);
+    clearTorrentWatchdog();
+    clearServerTorrentWatchdog();
+    clearBuffering();
+    clearTorrentRecoveryRetry();
+    if (stablePlaybackTimerRef.current) {
+      clearTimeout(stablePlaybackTimerRef.current);
+      stablePlaybackTimerRef.current = null;
+    }
+    if (autoplayTimerRef.current) {
+      clearTimeout(autoplayTimerRef.current);
+      autoplayTimerRef.current = null;
+    }
+    if (autoplayListenerRef.current) {
+      const v = videoRef.current;
+      if (v) {
+        try { v.removeEventListener('canplay', autoplayListenerRef.current); } catch (e) { /* ignore */ }
+      }
+      autoplayListenerRef.current = null;
+    }
+    pendingAutoplaySrcRef.current = '';
+    pendingSeekRef.current = null;
+    isLoadingSourceRef.current = false;
+    isSeekingRef.current = false;
+    if (hlsRef.current) {
+      try { hlsRef.current.destroy(); } catch (e) { /* ignore */ }
+      hlsRef.current = null;
+    }
+    hlsActiveRef.current = false;
+    setHlsActive(false);
+
+    const video = videoRef.current;
+    if (video) {
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch (e) { /* ignore */ }
+    }
+
+    // Reset every "same stream" memo so the same torrent can be replayed by
+    // the next account without the source-loading effect short-circuiting.
+    lastVideoIdRef.current = null;
+    lastStreamUrlRef.current = null;
+    lastEffectiveTranscodeRef.current = false;
+    wasTorrentReadyRef.current = false;
+    recoveryAttemptsRef.current = 0;
+    recoveryTimeRef.current = 0;
+    isRecoveringRef.current = false;
+
+    setAttachedMediaSrc('');
+    setVideoReadyState(0);
+    setIsPlaying(false);
+    setIsBuffering(false);
+    setBufferPercent(0);
+    setLoaderMessage('');
+    setTorrentReady(false);
+    setShowPlaceholder(true);
+  };
+
+  // Update the media-state mirror whenever the browser reports progress.
+  const syncMediaSnapshot = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    setAttachedMediaSrc(video.currentSrc || '');
+    setVideoReadyState(video.readyState || 0);
+  };
+
+  // Any auth/session transition (logout, expired session, switching account)
+  // must release the current stream before the next account's data is loaded.
+  const sessionKey = `${session?.username || ''}::${session?.token || ''}`;
+  const sessionKeyRef = useRef(sessionKey);
+  useEffect(() => {
+    if (sessionKeyRef.current === sessionKey) return;
+    sessionKeyRef.current = sessionKey;
+    teardownPlayback('session changed');
+  }, [sessionKey]);
 
   const giveUpTorrentRecovery = () => {
     clearTorrentRecoveryRetry();
@@ -1402,7 +1503,7 @@ export default function Player({
   // Video Actions
   const togglePlay = () => {
     const video = videoRef.current;
-    if (!video || showPlaceholder) return;
+    if (!video || (!currentVideo && !video.currentSrc)) return;
     if (video.paused) {
       // Pre-flight check: ensure we have a playable source
       if (!video.currentSrc || video.networkState === HTMLMediaElement.NETWORK_EMPTY) {
@@ -1452,7 +1553,7 @@ export default function Player({
   // Skip actions
   const skip = (seconds) => {
     const video = videoRef.current;
-    if (!video || showPlaceholder) return;
+    if (!video || (!currentVideo && !video.currentSrc)) return;
 
     if (currentVideo?.service === 'google' && mediaDuration > 0) {
       const seekTime = Math.max(0, Math.min(mediaDuration, video.currentTime + seconds));
@@ -1761,6 +1862,7 @@ export default function Player({
   // Event handlers
   const handlePlay = () => {
     setIsPlaying(true);
+    syncMediaSnapshot();
     clearBuffering();
     // Reset loader message so stale 'Seeking...' text never lingers after seek completes
     setLoaderMessage('Buffering stream...');
@@ -2050,7 +2152,7 @@ export default function Player({
       if (isLandscape) {
         const video = videoRef.current;
         const isActivelyPlaying = isPlaying || (video && !video.paused && !video.ended);
-        if (isActivelyPlaying && !showPlaceholder && !manualImmersiveExitRef.current) {
+        if (isActivelyPlaying && !isIdleStage && !manualImmersiveExitRef.current) {
           setIsImmersive(true);
           setShowControls(true);
         }
@@ -2083,7 +2185,7 @@ export default function Player({
       window.removeEventListener('orientationchange', syncOrientation);
       window.removeEventListener('resize', syncOrientation);
     };
-  }, [isTouchDevice, isPlaying, showPlaceholder]);
+  }, [isTouchDevice, isPlaying, isIdleStage]);
 
   // Hover reveals controls (mouse only)
   const handleMouseMove = () => {
@@ -2362,18 +2464,15 @@ export default function Player({
   useEffect(() => {
     logDebug(`[Player useEffect] Triggered: currentVideo=${currentVideo?.id}, useEmbed=${useEmbed}, needsTranscode=${needsTranscode}, forceServerTranscode=${forceServerTranscode}`);
     if (!currentVideo) {
-      pendingAutoplaySrcRef.current = '';
-      if (autoplayTimerRef.current) { clearTimeout(autoplayTimerRef.current); autoplayTimerRef.current = null; }
-      if (autoplayListenerRef.current && videoRef.current) {
-        videoRef.current.removeEventListener('canplay', autoplayListenerRef.current);
-        autoplayListenerRef.current = null;
-      }
       setUseEmbed(false);
-      setShowPlaceholder(true);
-      setIsBuffering(false);
+      teardownPlayback('no active stream');
       setVideoError(null);
       return;
     }
+
+    // A real stream is selected: leave idle immediately, before any of the
+    // "same video" fast paths below can return early.
+    setShowPlaceholder(false);
 
     const effectiveNeedsTranscode = !!needsTranscode || !!forceServerTranscode;
     const isSameVideo = lastVideoIdRef.current === currentVideo.id;
@@ -2742,10 +2841,10 @@ export default function Player({
 
   useEffect(() => {
     if (visualizerAnimRef.current) cancelAnimationFrame(visualizerAnimRef.current);
-    if (!showPlaceholder && (isBuffering || isAudioOnly)) {
+    if (!isIdleStage && (isBuffering || isAudioOnly)) {
       drawWaveformVisualizer();
     }
-  }, [isBuffering, showPlaceholder, isAudioOnly]);
+  }, [isBuffering, isIdleStage, isAudioOnly]);
 
   return (
     <>
@@ -2760,13 +2859,13 @@ export default function Player({
       <section
         ref={playerRef}
         id="player-container"
-        className={`player-container glass-panel aspect-ratio-container ${showPlaceholder && !videoError ? 'is-empty' : ''} ${isTheater ? 'theater' : ''} ${isImmersive ? 'immersive' : ''}`}
+        className={`player-container glass-panel aspect-ratio-container ${isIdleStage ? 'is-empty' : ''} ${isTheater ? 'theater' : ''} ${isImmersive ? 'immersive' : ''}`}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
         onClick={handlePlayerTap}
       >
       {/* Torrent Streaming Mode Toggle */}
-      {currentVideo?.service === 'torrent' && !showPlaceholder && (
+      {currentVideo?.service === 'torrent' && !isIdleStage && (
         <div className="torrent-mode-selector" style={{
           position: 'absolute',
           top: '16px',
@@ -2851,7 +2950,7 @@ export default function Player({
       )}
 
       {/* Audio visualizer canvas */}
-      {!showPlaceholder && (isBuffering || isAudioOnly) && (
+      {!isIdleStage && (isBuffering || isAudioOnly) && (
         <div className="waveform-container">
           {disableFx ? (
             <div className="waveform-fallback-pulse">
@@ -2885,7 +2984,7 @@ export default function Player({
       )}
 
       {/* Player Placeholder Screen */}
-      {showPlaceholder && !videoError && !playerLoading && (
+      {showIdlePlaceholder && !videoError && (
         <div id="player-placeholder" className="player-placeholder">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" style={{ width: '64px', height: '64px', marginBottom: '1rem', color: 'rgba(255,255,255,0.3)' }}>
             <polygon points="23 7 16 12 23 17 23 7" />
@@ -3087,6 +3186,7 @@ export default function Player({
           onEnded={handleEnded}
           onError={handleVideoError}
           onLoadedMetadata={() => {
+            syncMediaSnapshot();
             const video = videoRef.current;
             if (video) {
               const useTranscode = isTranscodedPlayback(video);
@@ -3105,6 +3205,7 @@ export default function Player({
           }}
           onWaiting={() => { logDebug('[Video Event] waiting'); scheduleBuffering(videoRef.current); }}
           onPlaying={() => {
+            syncMediaSnapshot();
             logDebug('[Video Event] playing (isBuffering => false)');
             clearBuffering();
             setLoaderMessage('Buffering stream...');
@@ -3130,9 +3231,10 @@ export default function Player({
             scheduleBuffering(videoRef.current, 200);
           }}
           onSeeked={() => { logDebug('[Video Event] seeked (isBuffering => false)'); clearBuffering(); setLoaderMessage('Buffering stream...'); }}
-          onCanPlay={() => { logDebug('[Video Event] canplay'); if (!videoRef.current?.seeking) clearBuffering(); }}
-          onCanPlayThrough={() => { logDebug('[Video Event] canplaythrough'); clearBuffering(); }}
-          onLoadedData={() => { logDebug('[Video Event] loadeddata'); if (!videoRef.current?.seeking) clearBuffering(); }}
+          onCanPlay={() => { syncMediaSnapshot(); logDebug('[Video Event] canplay'); if (!videoRef.current?.seeking) clearBuffering(); }}
+          onCanPlayThrough={() => { syncMediaSnapshot(); logDebug('[Video Event] canplaythrough'); clearBuffering(); }}
+          onLoadedData={() => { syncMediaSnapshot(); logDebug('[Video Event] loadeddata'); if (!videoRef.current?.seeking) clearBuffering(); }}
+          onEmptied={() => { setAttachedMediaSrc(''); setVideoReadyState(0); setIsPlaying(false); }}
           onProgress={() => {
             // Update buffer bar from video.buffered ranges
             const video = videoRef.current;
@@ -3153,7 +3255,7 @@ export default function Player({
 
 
       {/* Play Overlay Screen Button */}
-      {!isPlaying && !showPlaceholder && !videoError && !isBuffering && !useEmbed && !showResumePrompt && (!isTorrent || torrentPlayerMode === 'p2p' || torrentPlayerMode === 'server') && (
+      {!isPlaying && !isIdleStage && !videoError && !isBuffering && !useEmbed && !showResumePrompt && (!isTorrent || torrentPlayerMode === 'p2p' || torrentPlayerMode === 'server') && (
         <div id="play-overlay" className="play-overlay" onClick={(e) => { e.stopPropagation(); togglePlay(); }}>
           <button className="large-play-btn" aria-label="Play">
             <svg viewBox="0 0 24 24" fill="currentColor">
@@ -3164,7 +3266,7 @@ export default function Player({
       )}
 
       {/* Controls Overlay */}
-      {!showPlaceholder && !useEmbed && (!isTorrent || torrentPlayerMode === 'p2p' || torrentPlayerMode === 'server') && (
+      {!isIdleStage && !useEmbed && (!isTorrent || torrentPlayerMode === 'p2p' || torrentPlayerMode === 'server') && (
         <Controls 
           show={showControls || !isPlaying}
           videoRef={videoRef}
@@ -3202,7 +3304,7 @@ export default function Player({
       )}
 
       {/* Torrent Metadata Badges list panel */}
-      {currentVideo && !showPlaceholder && (
+      {currentVideo && !isIdleStage && (
         <div className="metadata-badge-list" style={{ position: 'absolute', bottom: '-45px', left: 0 }}>
           <div className="metadata-badge">
             <FileVideo size={12} />
