@@ -1277,13 +1277,33 @@ app.use((req, res, next) => {
 });
 
 // ─── Health Check ──────────────────────────────────────────────────────────────
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (_req, res) => {
+  let durable = DB.connected;
+  if (dbPool) {
+    try {
+      await dbPool.query('SELECT 1 FROM rawstream_private.documents LIMIT 1');
+      DB.connected = true;
+      DB.lastError = null;
+      durable = true;
+    } catch (err) {
+      DB.connected = false;
+      DB.lastError = err.message;
+      durable = false;
+    }
+  }
   res.json({
     status: 'ok',
+    ok: true,
     timestamp: new Date().toISOString(),
     uptime: process.uptime(),
     memory: process.memoryUsage(),
-    version: '1.0.0'
+    version: '1.0.0',
+    storage: durable ? 'supabase' : 'local',
+    databaseConfigured: DB.configured,
+    durable,
+    // Makes it possible to confirm from outside which commit the running
+    // backend actually is. deploy/home/start.sh exports GIT_COMMIT.
+    commit: process.env.GIT_COMMIT || process.env.SOURCE_VERSION || process.env.COMMIT_SHA || null
   });
 });
 
@@ -4234,31 +4254,6 @@ app.get('/api/config', (_req, res) => {
   res.json({
     googleClientId: process.env.VITE_GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || '',
     storage: DB.connected ? 'supabase' : 'local'
-  });
-});
-
-app.get('/api/health', async (_req, res) => {
-  let durable = DB.connected;
-  if (dbPool) {
-    try {
-      await dbPool.query('SELECT 1 FROM rawstream_private.documents LIMIT 1');
-      DB.connected = true;
-      DB.lastError = null;
-      durable = true;
-    } catch (err) {
-      DB.connected = false;
-      DB.lastError = err.message;
-      durable = false;
-    }
-  }
-  res.json({
-    ok: true,
-    storage: durable ? 'supabase' : 'local',
-    databaseConfigured: DB.configured,
-    durable,
-    // Makes it possible to confirm from outside which commit the running
-    // backend actually is. deploy/home/start.sh exports GIT_COMMIT.
-    commit: process.env.GIT_COMMIT || process.env.SOURCE_VERSION || process.env.COMMIT_SHA || null
   });
 });
 
