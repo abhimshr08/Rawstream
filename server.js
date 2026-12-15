@@ -1173,7 +1173,7 @@ function cleanWebTorrentTempDir() {
     if (!fs.existsSync(WEBTORRENT_TEMP_DIR)) return;
 
     // Keep recently used stores across process restarts. WebTorrent verifies
-    // the on-disk pieces when a torrent is re-added, so a Render restart no
+    // the on-disk pieces when a torrent is re-added, so a backend restart no
     // longer forces a full re-download and seeks into already-fetched regions
     // stay instant. Only prune stores that have been idle for a long time.
     // TORRENT_STORE_TTL_HOURS=0 restores the old wipe-everything behaviour.
@@ -1207,9 +1207,9 @@ function cleanWebTorrentTempDir() {
 
 // ─── App setup ─────────────────────────────────────────────────────────────────
 const app = express();
-// Render terminates TLS in front of us, so trust exactly one proxy hop. This
-// makes req.ip the real client without letting a spoofed X-Forwarded-For header
-// choose its own rate-limit bucket.
+// A reverse proxy (e.g. Tailscale or a tunnel) may terminate TLS in front of us,
+// so trust exactly one proxy hop. This makes req.ip the real client without
+// letting a spoofed X-Forwarded-For header choose its own rate-limit bucket.
 app.set('trust proxy', 1);
 
 // Global CORS Middleware to support cross-origin frontend (e.g. GitHub Pages).
@@ -3198,7 +3198,7 @@ app.get('/api/torrent/stream', async (req, res) => {
 // ─── User Database & History Manager ──────────────────────────────────────────
 // Local JSON files are the fast path. When DATABASE_URL points at Supabase
 // Postgres, the same documents are mirrored to a durable table and restored on
-// boot, so Render restarts no longer wipe accounts or sessions.
+// boot, so backend restarts no longer wipe accounts or sessions.
 const DATA_DIR = fs.existsSync('/data') ? '/data/rawstream' : path.join(process.cwd(), 'data');
 const STORE_DOCUMENTS = ['users.json', 'sessions.json', 'history.json', 'torrent-meta.json'];
 
@@ -3535,7 +3535,7 @@ function getHistories() {
 async function syncAdminUser() {
   const adminUsername = (process.env.ADMIN_USERNAME || 'admin').trim();
   let adminPassword = (process.env.ADMIN_PASSWORD || '').trim();
-  const isProdLike = process.env.NODE_ENV === 'production' || !!process.env.RENDER || !!process.env.RAILWAY_ENVIRONMENT;
+  const isProdLike = process.env.NODE_ENV === 'production' || !!process.env.RAILWAY_ENVIRONMENT;
   if (!adminPassword || adminPassword === 'admin') {
     if (isProdLike) {
       // Never run a public deployment with a guessable admin password. The admin
@@ -3623,8 +3623,8 @@ function getRequestToken(req) {
 }
 
 // ─── Auth brute-force throttling ─────────────────────────────────────────────
-// In-memory counters keyed by client IP and by username. Render terminates TLS
-// in front of the app, so req.ip resolves the real client through the trusted
+// In-memory counters keyed by client IP and by username. A reverse proxy may
+// terminate TLS in front of the app, so req.ip resolves the real client through the trusted
 // proxy hop. Five failures in fifteen minutes locks both buckets for the rest
 // of the window. This is not a WAF, but it makes guessing ADMIN_PASSWORD over
 // HTTP impractical.
@@ -4229,7 +4229,7 @@ app.put('/api/history/:id', async (req, res) => {
 // ─── /api/config ───────────────────────────────────────────────────────────────
 // Exposes safe runtime config to the frontend.
 // Vite build-time env vars (VITE_*) don't work in Docker since the build runs
-// before Render injects env vars. This endpoint reads them at runtime instead.
+// before the host injects env vars. This endpoint reads them at runtime instead.
 app.get('/api/config', (_req, res) => {
   res.json({
     googleClientId: process.env.VITE_GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || '',
@@ -4256,9 +4256,9 @@ app.get('/api/health', async (_req, res) => {
     storage: durable ? 'supabase' : 'local',
     databaseConfigured: DB.configured,
     durable,
-    // Render sets this automatically; it makes it possible to confirm from
-    // outside which commit the running backend actually is.
-    commit: process.env.RENDER_GIT_COMMIT || null
+    // Makes it possible to confirm from outside which commit the running
+    // backend actually is. deploy/home/start.sh exports GIT_COMMIT.
+    commit: process.env.GIT_COMMIT || process.env.SOURCE_VERSION || process.env.COMMIT_SHA || null
   });
 });
 

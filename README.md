@@ -25,8 +25,8 @@ It utilizes a high-performance backend transcoding proxy powered by **WebTorrent
 
 *   **Primary Web Application (Frontend)**: [https://abhimshr08.github.io/Rawstream/](https://abhimshr08.github.io/Rawstream/)
     *   *Hosted on GitHub Pages.* This static client features a responsive glassmorphic interface and automatically connects directly to the backend transcoding space without requiring manual connection configuration.
-*   **Transcoding & Streaming Server (Backend)**: `https://rawstream-backend.onrender.com`
-    *   *Hosted on Render Free tier.* Serves as the primary cloud proxy executing FFmpeg video transcoding, stream resolution, and WebTorrent operations.
+*   **Transcoding & Streaming Server (Backend)**: `https://abhisheks-macbook-air.tail01d1f3.ts.net:3443`
+    *   *Hosted on the home machine over Tailscale with native HTTPS.* Executes FFmpeg video transcoding, stream resolution, and WebTorrent operations.
 
 ---
 
@@ -61,9 +61,8 @@ It utilizes a high-performance backend transcoding proxy powered by **WebTorrent
 Video is delivered as **progressive fragmented MP4** by default; **HLS is
 opt-in** (`?hls=1`, `?hls=0` to force off, `localStorage` key
 `rawstream-hls-mode`, auto-enabled on TV browsers). The pipeline is
-built around the constraints of a free Render instance (0.1 CPU, 512 MB, no
-persistent disk); the optional HLS output expects a home/VPS machine with real
-CPU and disk headroom:
+built to stay responsive on modest hardware while still taking advantage of a
+home/VPS machine with real CPU and disk headroom:
 
 *   **Probe-driven transcoding.** `ffprobe` inspects the source first. Browser-friendly files play natively; FFmpeg is only started when the container or codecs are unsupported (HEVC in Chromium, AC-3/E-AC-3/DTS audio, VC-1, MPEG-2, …).
 *   **Remux before re-encode.** Torrent video is stream-copied into fMP4 by default; only genuinely undecodable codecs are re-encoded. Audio is normalised to AAC so audio always plays.
@@ -72,7 +71,7 @@ CPU and disk headroom:
 *   **Playback-first piece scheduling.** The first playback window is requested before the container index. The file tail is not blindly prefetched: a faststart MP4 keeps `moov` at the front, so pulling the last pieces wasted tens of MB on a cold start. For MP4/MOV the opening bytes are inspected as soon as they arrive; if the `moov` is at the end, only the exact range from the `moov` offset to EOF is selected (above the playback window), otherwise nothing extra is fetched. The MKV/WebM index is only warmed shortly after startup for later seeks. Background `ffprobe` reads (codecs/duration) are tagged and served at low piece priority, so they never steal bandwidth from the player.
 *   **Instant reloads.** Resolved `.torrent` metadata is cached under `data/torrent-cache/` (bounded to 250 files), so a second load skips the peer/tracker metadata handshake entirely. On a first load the public metadata caches get up to 1.2s, which is almost always enough on a hit; on a miss the background fetch continues and the buffer is kept for next time.
 *   **Piece prefetch while scrubbing.** Dragging the progress bar asks `GET /api/torrent/prefetch` to prioritise an ~8 MB piece window around the target, so the real seek usually finds the bytes already downloaded.
-*   **Reusable torrent store.** Downloaded pieces survive server process restarts and are re-verified by WebTorrent on re-add, so a restart does not force a full re-download. (A full Render redeploy still starts with an empty disk.) Stores idle longer than `TORRENT_STORE_TTL_HOURS` (default `24`, `0` disables the store) are pruned.
+*   **Reusable torrent store.** Downloaded pieces survive server process restarts and are re-verified by WebTorrent on re-add, so a restart does not force a full re-download. (Moving to a new machine still starts with an empty disk.) Stores idle longer than `TORRENT_STORE_TTL_HOURS` (default `24`, `0` disables the store) are pruned.
 *   **Bounded resources.** Browsers are served at most 32 MB per range response, and FFmpeg throttles itself once it is `TRANSCODE_MAX_AHEAD_BYTES` (default `96 MB`) ahead of the player.
 *   **Self-healing seeks.** A stalled or 404'd torrent stream reloads the player at the same position with a cache-busting `_rs` parameter and re-seeks, instead of leaving playback stuck.
 
@@ -131,19 +130,19 @@ are not implemented.
 
 ### Durable accounts with Supabase
 
-Render Free containers have an ephemeral disk, so local JSON data disappears on
-restart or redeploy. Point RawStream at a Supabase Postgres database to keep
-accounts, sessions, and watch history permanently.
+Hosts with an ephemeral disk lose local JSON data on restart or redeploy. Point
+RawStream at a Supabase Postgres database to keep accounts, sessions, and watch
+history permanently.
 
 1.  Create a project at [supabase.com](https://supabase.com).
 2.  In **Project Settings → Database → Connection string**, copy the **Session
     pooler** URI (IPv4). Do not use the anon/public API key for this.
 3.  Replace the password placeholder in the URI.
-4.  In **Render → rawstream-backend → Environment**, add:
+4.  In `.env` (or your service's environment settings), add:
     ```env
     DATABASE_URL=postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres
     ```
-5.  Redeploy the backend. On first boot RawStream creates
+5.  Restart the backend. On first boot RawStream creates
     `rawstream_private.documents` and migrates any local data that still exists.
 
 Verify with `GET /api/health`: `"storage":"supabase"` and `"durable":true` mean
@@ -156,12 +155,12 @@ The admin account is **environment-driven**. There is no hidden default in
 production, and the stored password is overwritten from the environment on every
 boot.
 
-1.  In **Render → rawstream-backend → Environment**, set:
+1.  In `.env` (or your service's environment settings), set:
     ```env
     ADMIN_USERNAME=admin
     ADMIN_PASSWORD=<at least 12 mixed characters>
     ```
-2.  Save and redeploy. On boot the log prints
+2.  Save and restart. On boot the log prints
     `[AdminSync] Admin user "admin" synchronized successfully.`
 3.  Open the frontend, **Sign In** with that exact username and password.
     The header then shows **Admin** (control center) and **Debug** (live console).
@@ -169,7 +168,7 @@ boot.
 If `ADMIN_PASSWORD` is missing or still `admin` in production, RawStream locks
 the account with a random password and logs
 `admin login is DISABLED until you set a strong ADMIN_PASSWORD.` That is the
-usual reason an admin sign-in “doesn’t work” on Render.
+usual reason an admin sign-in “doesn’t work”.
 
 Security behaviour:
 
@@ -179,12 +178,12 @@ Security behaviour:
   (20 failures / 15 min), so guessing `ADMIN_PASSWORD` over HTTP is impractical.
 * The admin panel can **sign out other sessions**; each account keeps at most
   10 live tokens, and admin tokens expire after 7 days.
-* Rotating `ADMIN_PASSWORD` in the environment and redeploying revokes every
+* Rotating `ADMIN_PASSWORD` in the environment and restarting revokes every
   existing admin token.
 * Admin deletes and session revocations are written to the backend log as
   `[AdminAudit]` entries.
 
-Local development (no `NODE_ENV=production`/Render/Railway) falls back to
+Local development (no `NODE_ENV=production`/hosted platform flag) falls back to
 `admin` / `admin`. Never expose a local instance to the internet with that
 default.
 
@@ -204,8 +203,7 @@ default.
 
 ### Run from a home machine (free, no bandwidth cap)
 
-This is the free replacement for a suspended Render backend: the video bytes
-come from your own machine instead of a metered PaaS.
+The video bytes come from your own machine instead of a metered PaaS.
 
 1.  Install the tools (macOS): `brew install node ffmpeg yt-dlp`
 2.  Create the config:

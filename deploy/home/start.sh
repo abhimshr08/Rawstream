@@ -6,6 +6,10 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
+# Expose the running revision at /api/health so the deployed frontend can be
+# matched against the backend without shell access.
+export GIT_COMMIT="${GIT_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || true)}"
+
 log() { printf '[rawstream] %s\n' "$*"; }
 
 for bin in node npm ffmpeg ffprobe; do

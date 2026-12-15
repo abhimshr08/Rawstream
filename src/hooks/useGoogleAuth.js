@@ -3,7 +3,7 @@
  *
  * Fetches the Google Client ID from /api/config at runtime (not build-time),
  * which works correctly in Docker deployments where VITE_* env vars are
- * injected by Render after the build step has already completed.
+ * injected by the host after the build step has already completed.
  */
 
 import { useState, useRef, useCallback, useEffect } from 'react';
@@ -66,7 +66,7 @@ export function useGoogleAuth(apiBaseUrl = '', fetchFn = fetch) {
       }
 
       if (!clientId) {
-        const msg = 'Google Client ID not configured. Set VITE_GOOGLE_CLIENT_ID in Render environment.';
+        const msg = 'Google Client ID not configured. Set VITE_GOOGLE_CLIENT_ID in the frontend build environment.';
         setError(msg);
         reject(new Error(msg));
         return;

@@ -1232,7 +1232,7 @@ export default function Player({
           // During initial "adding" phase, 404 is expected (torrent in pendingTorrentAdds, not activeTorrents).
           if (state.hasHadSuccessfulPoll) {
             state.notFoundCount = (state.notFoundCount || 0) + 1;
-            // The backend lost the torrent (e.g. Render restarted). Two missed
+            // The backend lost the torrent (e.g. the backend restarted). Two missed
             // polls mean it is not just a metadata resolution in progress, so
             // reload the stream: that request re-adds the torrent server-side.
             if (state.notFoundCount >= 2) {
