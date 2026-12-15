@@ -1381,12 +1381,36 @@ export default function Player({
     const video = videoRef.current;
     if (!video || showPlaceholder) return;
     if (video.paused) {
+      // Pre-flight check: ensure we have a playable source
+      if (!video.currentSrc || video.networkState === HTMLMediaElement.NETWORK_EMPTY) {
+        logDebug('[Play Error] Cannot play: no valid source', {
+          currentSrc: video.currentSrc,
+          networkState: video.networkState,
+          readyState: video.readyState,
+          error: video.error?.message || video.error?.code,
+          src: video.src
+        });
+        addToast('No playable source available. Reload the stream.', 'error');
+        return;
+      }
       video.play().catch((err) => {
         // "Play() was interrupted by a call to pause()" is a benign browser
         // race condition from rapid toggle (double‑click space, quick play/pause).
         // Do not surface it to the user — just log and stay quiet.
         if (!err.message.includes('interrupted by a call to pause') && !err.message.includes('interrupted by a new load request')) {
-          logDebug(`[Play Error] play() failed: ${err.name} - ${err.message}`);
+          logDebug(`[Play Error] play() failed: ${err.name} - ${err.message}`, {
+            currentSrc: video.currentSrc,
+            networkState: video.networkState,
+            readyState: video.readyState,
+            error: video.error?.message || video.error?.code,
+            src: video.src
+          });
+          // Stop retrying on NotSupportedError — source is fundamentally incompatible
+          if (err.name === 'NotSupportedError') {
+            logDebug('[Play Error] NotSupportedError — source format not supported by this browser');
+            addToast('Video format not supported. Try enabling HLS mode in settings.', 'error');
+            return;
+          }
           addToast(`Play blocked: ${err.message || 'Check connection/sharing.'}`, 'error');
         }
       });
@@ -2168,6 +2192,11 @@ export default function Player({
     const startPlayback = () => {
       const v = videoRef.current;
       if (!v) return;
+      // Guard: ensure HLS has attached a valid source
+      if (!v.currentSrc || v.networkState === HTMLMediaElement.NETWORK_EMPTY) {
+        logDebug('[HLS] startPlayback aborted: no valid source');
+        return;
+      }
       v.play().catch((err) => {
         if (!err.message.includes('interrupted')) logDebug(`[HLS] play blocked: ${err.message}`);
       });
@@ -2504,6 +2533,11 @@ export default function Player({
         // Skip play if currently seeking - will be triggered after seek completes
         if (isSeekingRef.current) {
           logDebug('[Player] Skip play - currently seeking, will play after seek completes.');
+          return;
+        }
+        // Guard: ensure we have a valid source before attempting play
+        if (!video.currentSrc || video.networkState === HTMLMediaElement.NETWORK_EMPTY) {
+          logDebug('[Player] attemptPlay aborted: no valid source (currentSrc=', video.currentSrc, 'networkState=', video.networkState, ')');
           return;
         }
         // Mute before play to satisfy browser autoplay policy (video with audio cannot autoplay)
