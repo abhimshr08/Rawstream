@@ -1180,15 +1180,26 @@ export default function App() {
       setActiveTorrentInfo(initialInfo);
 
       // Use saved file index from history if available, otherwise find preferred file
+      // Validate that the saved index points to a video file (not subtitle/image)
+      const isVideoFile = (file) => {
+        const name = (file.name || file.path || '').toLowerCase();
+        return name.endsWith('.mp4') || name.endsWith('.webm') || name.endsWith('.mkv') ||
+          name.endsWith('.avi') || name.endsWith('.mov') || name.endsWith('.ogv') ||
+          name.endsWith('.m4v') || name.endsWith('.ts');
+      };
+
       let initialFile = null;
       let initialFileIndex = 0;
-      if (resumeFileIndex !== null && initialInfo.files && initialInfo.files[resumeFileIndex]) {
+      if (resumeFileIndex !== null && initialInfo.files && initialInfo.files[resumeFileIndex] && isVideoFile(initialInfo.files[resumeFileIndex])) {
         initialFile = initialInfo.files[resumeFileIndex];
         initialFileIndex = resumeFileIndex;
         logDebug(`[loadTorrent] Resuming from history using saved file index: ${initialFileIndex} (${initialFile.name})`);
       } else {
         initialFile = findPreferredTorrentFile(initialInfo.files);
         initialFileIndex = initialFile ? initialFile.index : 0;
+        if (resumeFileIndex !== null) {
+          logDebug(`[loadTorrent] Saved file index ${resumeFileIndex} was not a video file, using preferred: ${initialFileIndex} (${initialFile?.name})`);
+        }
       }
       const streamUrl = buildTorrentServerStreamUrl(initialInfo.infoHash, initialFileIndex);
       const title = initialFile ? initialFile.name : initialInfo.name;

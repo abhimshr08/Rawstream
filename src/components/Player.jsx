@@ -1790,21 +1790,23 @@ export default function Player({
       // initial load or the target position would be lost.
       const isReconnecting = isRecoveringRef.current || recoveryAttemptsRef.current > 0;
 
-      // If it fails at the very start (no peer data yet), retry loading the video (max 5 times)
-      if (!isReconnecting && (isNaN(displayTime) || displayTime <= 2)) {
+      // If it fails at the very start (no peer data yet), retry play (max 5 times)
+      // Do NOT call load() - that resets the buffer and interrupts any pending play().
+      // Just wait longer for torrent pieces to arrive, then retry play().
+      if (!isReconnecting && (isNaN(displayTime) || displayTime <= 10)) {
         if (initialRetryCountRef.current < 5) {
           initialRetryCountRef.current += 1;
-          const retryDelay = Math.min(3000 + initialRetryCountRef.current * 1000, 8000);
-          logDebug(`[Playback] Initial load stalled. Retry ${initialRetryCountRef.current}/5 in ${retryDelay/1000}s...`);
+          const retryDelay = Math.min(5000 + initialRetryCountRef.current * 2000, 15000);
+          logDebug(`[Playback] Initial load buffering. Retry ${initialRetryCountRef.current}/5 in ${retryDelay/1000}s...`);
           setIsBuffering(true);
-          setLoaderMessage(`Waiting for torrent peers... (attempt ${initialRetryCountRef.current}/5)`);
-          
+          setLoaderMessage(`Buffering torrent... (attempt ${initialRetryCountRef.current}/5)`);
+
           if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
           seekTimeoutRef.current = setTimeout(() => {
             const v = videoRef.current;
             if (v && currentVideo) {
-              logDebug(`[Playback] Retrying video load (attempt ${initialRetryCountRef.current})...`);
-              v.load();
+              logDebug(`[Playback] Retrying play (attempt ${initialRetryCountRef.current})...`);
+              // Don't call load() - just retry play(). The buffer may have filled during wait.
               v.play().catch((err) => {
                 logDebug(`[Playback] Retry play blocked: ${err.message}`);
               });
