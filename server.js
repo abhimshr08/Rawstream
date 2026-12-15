@@ -432,7 +432,7 @@ function ensureMagnetTrackers(magnet) {
 }
 
 function cleanOldTorrents() {
-  const MAX_TORRENTS = 3;
+  const MAX_TORRENTS = 5;
   if (activeTorrents.size <= MAX_TORRENTS) return;
 
   let oldestKey = null;
@@ -446,14 +446,15 @@ function cleanOldTorrents() {
 
   if (oldestKey) {
     const entry = activeTorrents.get(oldestKey);
+    activeTorrents.delete(oldestKey);
     console.log(`[TorrentManager] Evicting LRU torrent from memory: ${entry.torrent.name || oldestKey}`);
     // Evict from memory only. Destroying the store here deleted the downloads
-    // of an earlier torrent whenever a fourth one was opened, so returning to
+    // of an earlier torrent whenever a new one was opened, so returning to
     // it started from zero. Keep the pieces on disk; the startup TTL prune is
     // the only place that reclaims space.
-    entry.torrent.destroy({ destroyStore: false }, () => {
-      activeTorrents.delete(oldestKey);
-    });
+    try {
+      entry.torrent.destroy({ destroyStore: false });
+    } catch (e) { /* ignore */ }
   }
 }
 
@@ -802,9 +803,63 @@ async function addTorrent(torrentSource) {
       } catch (e) { /* best effort */ }
     });
 
+function verifyExistingPiecesFromDisk(torrent) {
+  try {
+    if (!torrent || torrent.destroyed || !torrent.store || !torrent._hashes || !torrent.files?.length) return;
+    const hasExistingFile = torrent.files.some((f) => {
+      try {
+        const fp = path.join(torrent.path, f.path);
+        return fs.existsSync(fp) && fs.statSync(fp).size > 0;
+      } catch (e) { return false; }
+    });
+    if (!hasExistingFile) return;
+
+    const total = torrent._hashes.length;
+    const checkPiece = (idx) => new Promise((res) => {
+      if (torrent.destroyed || !torrent.bitfield || !torrent._hashes?.[idx] || torrent.bitfield.get(idx)) {
+        return res(false);
+      }
+      torrent.store.get(idx, (err, buf) => {
+        if (err || !buf || torrent.destroyed || !torrent.bitfield || torrent.bitfield.get(idx)) {
+          return res(false);
+        }
+        try {
+          const hex = crypto.createHash('sha1').update(buf).digest('hex');
+          if (hex === torrent._hashes[idx]) {
+            torrent._markVerified(idx);
+            return res(true);
+          }
+        } catch (e) { /* ignore */ }
+        res(false);
+      });
+    });
+
+    (async () => {
+      let restored = 0;
+      const headEnd = Math.min(total, 12);
+      for (let i = 0; i < headEnd; i++) {
+        if (torrent.destroyed) return;
+        if (await checkPiece(i)) restored++;
+      }
+      for (let i = headEnd; i < total; i += 8) {
+        if (torrent.destroyed) return;
+        const batch = [];
+        for (let j = i; j < Math.min(total, i + 8); j++) batch.push(checkPiece(j));
+        const results = await Promise.all(batch);
+        for (const ok of results) if (ok) restored++;
+        await new Promise((r) => setImmediate(r));
+      }
+      if (restored > 0) {
+        console.log(`[TorrentManager] Verified ${restored} cached piece(s) from disk for ${torrent.name}`);
+      }
+    })().catch(() => {});
+  } catch (e) { /* ignore */ }
+}
+
     torrent.once('ready', () => {
       console.log(`[TorrentManager] Torrent ready: ${torrent.name}`);
       torrent._rawstreamMeta = { source: metaSource, ms: Date.now() - addStartedAt };
+      verifyExistingPiecesFromDisk(torrent);
       try {
         if (torrent.torrentFile) writeCachedTorrent(torrent.infoHash, Buffer.from(torrent.torrentFile));
       } catch (e) { /* best effort */ }
@@ -2524,7 +2579,7 @@ app.get('/api/stream', async (req, res) => {
         // Keep active transcode sessions alive for 30 minutes so that HTML5 video
         // pre-buffering (which closes TCP connections while playing out of buffer)
         // does not cause session destruction mid-stream.
-        const timeoutMs = 30 * 60 * 1000; // 30 minutes for all active streams
+        const timeoutMs = 2 * 60 * 1000; // 2 minutes for idle transcode streams
         console.log(`[TranscodeCache] No active clients. Starting ${timeoutMs / 1000}s idle timeout for cacheKey: ${cacheKey}`);
         active.idleTimeout = setTimeout(() => {
           console.log(`[TranscodeCache] Idle timeout triggered. Cleaning up cacheKey: ${cacheKey}`);
@@ -3126,13 +3181,18 @@ app.get('/api/torrent/stream', async (req, res) => {
       servedEndPiece,
       Math.max(startPiece, Math.floor((absStart + lookaheadBytes) / pieceLength))
     );
+    const selectedRanges = [];
     try {
       const immediateEnd = Math.min(servedEndPiece, Math.floor((absStart + 8 * 1024 * 1024) / pieceLength));
       torrent.select(startPiece, immediateEnd, priorityHigh);
+      selectedRanges.push([startPiece, immediateEnd]);
       if (!isProbe && typeof torrent.critical === 'function') {
         torrent.critical(startPiece, Math.min(servedEndPiece, startPiece + 1));
       }
-      if (windowEnd > immediateEnd) torrent.select(immediateEnd + 1, windowEnd, priorityLow);
+      if (windowEnd > immediateEnd) {
+        torrent.select(immediateEnd + 1, windowEnd, priorityLow);
+        selectedRanges.push([immediateEnd + 1, windowEnd]);
+      }
     } catch (err) {
       console.error('[TorrentStream] Failed to select lookahead range:', err.message);
     }
@@ -3199,9 +3259,12 @@ app.get('/api/torrent/stream', async (req, res) => {
 
     req.on('close', () => {
       stream.destroy();
-      // Drop the explicit high-priority window this request created; the
+      // Drop the explicit high/low-priority windows this request created; the
       // FileIterator's own stream selection is removed by stream.destroy().
       try {
+        for (const [from, to] of selectedRanges) {
+          if (to >= from) torrent.deselect(from, to);
+        }
         if (windowEnd >= windowStart) torrent.deselect(windowStart, windowEnd);
       } catch (e) { /* torrent may be destroyed */ }
     });
