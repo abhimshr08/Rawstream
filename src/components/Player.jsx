@@ -418,9 +418,9 @@ export default function Player({
   const isNonNativeFormat = (str) => {
     if (!str) return false;
     const lower = str.toLowerCase();
-    // MKV is natively supported in modern browsers for H.264/AAC
-    // Only truly non-native containers: AVI, TS/M2TS, FLV, VOB, WMV
-    const hasNonNativeContainer = /\.(avi|ts|m2ts|flv|vob|wmv)(\?|#|$)/.test(lower);
+    // Non-native containers that need transcode/HLS for reliable playback:
+    // MKV, AVI, TS/M2TS, FLV, VOB, WMV (all may contain non-native codecs)
+    const hasNonNativeContainer = /\.(mkv|avi|ts|m2ts|flv|vob|wmv)(\?|#|$)/.test(lower);
     const hasNonNativeCodec = /\b(hevc|h\.?265|x265|vc-?1|vp6)\b/.test(lower);
     return hasNonNativeContainer || hasNonNativeCodec;
   };

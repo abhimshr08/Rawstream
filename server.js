@@ -18,6 +18,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { EventEmitter } from 'events';
 import { Pool } from 'pg';
+import https from 'https';
 
 process.on('uncaughtException', (err) => {
   console.error('[Uncaught Exception]:', err.message, err.stack);
@@ -48,6 +49,8 @@ if (fs.existsSync(envPath)) {
 }
 
 const PORT = process.env.PORT || 3000;
+const HTTPS_PORT = process.env.HTTPS_PORT || 3443;
+const CERTS_DIR = path.join(__dirname, '.certs');
 
 // ─── Torrent Manager ───────────────────────────────────────────────────────────
 let torrentClient = null;
@@ -1931,6 +1934,7 @@ function serveHlsFile(req, res, filePath) {
     res.status(206);
     res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
     res.setHeader('Content-Length', end - start + 1);
+    try { res.flushHeaders(); } catch (e) {}
     fs.createReadStream(filePath, { start, end }).pipe(res);
     return;
   }
@@ -1995,6 +1999,7 @@ async function ensureHlsSegment({ infoHash, fileIndex, index, start, length, vco
 app.get('/api/hls/playlist.m3u8', async (req, res) => {
   res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
   res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Accept-Ranges', 'bytes');
 
   const infoHash = String(req.query.infoHash || '').toLowerCase();
   const fileIndex = parseInt(req.query.fileIndex || '0', 10) || 0;
@@ -2114,6 +2119,7 @@ app.get('/api/hls/playlist.m3u8', async (req, res) => {
     lines.push(`segment.ts?${query.toString()}`);
   }
   lines.push('#EXT-X-ENDLIST');
+  try { res.flushHeaders(); } catch (e) {}
   res.send(lines.join('\n') + '\n');
   console.log(`[HLS] Playlist ${infoHash}/${fileIndex}: ${segmentCount} segments @ ${segmentSeconds.toFixed(2)}s, ${duration.toFixed(1)}s, variant=${variant}`);
 });
@@ -4199,6 +4205,25 @@ initTools().then(() => {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`\n🚀 RawStream running at http://localhost:${PORT}\n`);
   });
+
+  // Start HTTPS on port 3443 using Tailscale certs (bypasses tailscale serve)
+  const certPath = path.join(CERTS_DIR, 'abhisheks-macbook-air.tail01d1f3.ts.net.crt');
+  const keyPath = path.join(CERTS_DIR, 'abhisheks-macbook-air.tail01d1f3.ts.net.key');
+  if (fs.existsSync(certPath) && fs.existsSync(keyPath)) {
+    try {
+      const httpsOptions = {
+        key: fs.readFileSync(keyPath),
+        cert: fs.readFileSync(certPath),
+      };
+      https.createServer(httpsOptions, app).listen(HTTPS_PORT, '0.0.0.0', () => {
+        console.log(`\n🔒 RawStream HTTPS running at https://localhost:${HTTPS_PORT} (Tailscale cert)\n`);
+      });
+    } catch (err) {
+      console.error('Failed to start HTTPS server:', err.message);
+    }
+  } else {
+    console.warn(`HTTPS certs not found at ${certPath} / ${keyPath}. Skipping HTTPS on port ${HTTPS_PORT}.`);
+  }
 }).catch(err => {
   console.error('Startup failed:', err);
   process.exit(1);

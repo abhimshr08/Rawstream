@@ -13,6 +13,10 @@
   6. Check logs: tail -f /tmp/rawstream.out.log /tmp/rawstream.err.log
   Stop: launchctl unload -w ~/Library/LaunchAgents/com.rawstream.server.plist
 
+  The server now runs native HTTPS on port 3443 using Tailscale certs
+  (bypassing `tailscale serve`). The start.sh script handles cert generation,
+  `tailscale serve reset`, and starts both HTTP :3000 and HTTPS :3443.
+
   caffeinate -s keeps the Mac awake while the server runs (idle sleep
   prevention). Remove it if you prefer the Mac to sleep when idle.
 -->

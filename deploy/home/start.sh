@@ -37,17 +37,56 @@ if [ ! -f .env ]; then
   log "no .env found. Copy deploy/home/env.example to .env and set ADMIN_PASSWORD."
 fi
 
-# Start the Express server in the background so we can configure Tailscale Serve
-# after it is ready.
-log "starting server on http://127.0.0.1:3000"
+# ── Generate/renew Tailscale TLS certificate for native HTTPS ──────────────────
+if command -v tailscale >/dev/null 2>&1; then
+  if tailscale status --json >/dev/null 2>&1; then
+    log "generating/renewing Tailscale TLS certificate..."
+    # Reset any existing tailscale serve proxy so native HTTPS on :3443 is used directly
+    tailscale serve reset 2>/dev/null || true
+    # Generate certs into .certs/ (gitignored)
+    mkdir -p .certs
+    TAILSCALE_BIN="${TAILSCALE_BIN:-tailscale}"
+    if ! command -v "$TAILSCALE_BIN" >/dev/null 2>&1; then
+      # macOS default location
+      if [ -x "/Applications/Tailscale.app/Contents/MacOS/Tailscale" ]; then
+        TAILSCALE_BIN="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+      fi
+    fi
+    if "$TAILSCALE_BIN" cert abhisheks-macbook-air.tail01d1f3.ts.net 2>/dev/null; then
+      mv abhisheks-macbook-air.tail01d1f3.ts.net.crt .certs/ 2>/dev/null || true
+      mv abhisheks-macbook-air.tail01d1f3.ts.net.key .certs/ 2>/dev/null || true
+      log "TLS certificate generated in .certs/"
+    else
+      log "warning: failed to generate Tailscale cert; native HTTPS on :3443 may not start"
+    fi
+  else
+    log "Tailscale CLI found but you are not logged in. Run: tailscale up"
+  fi
+else
+  log "Tailscale CLI not found. Native HTTPS on :3443 requires Tailscale certs."
+  log "Install: brew install --cask tailscale && tailscale up"
+fi
+
+export HTTPS_PORT=3443
+
+# ── Start Express server (HTTP :3000 + HTTPS :3443 with Tailscale certs) ───────
+log "starting server on http://127.0.0.1:3000 and https://127.0.0.1:3443 (Tailscale cert)"
 node server.js &
 SERVER_PID=$!
 echo $SERVER_PID > /tmp/rawstream.pid
 
-# Wait for the server to accept connections.
+# Wait for the server to accept connections on both HTTP and HTTPS.
 for i in $(seq 1 30); do
+  HTTP_OK=false
+  HTTPS_OK=false
   if curl -sf --max-time 2 http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
-    log "server ready (pid $SERVER_PID)"
+    HTTP_OK=true
+  fi
+  if curl -kfs --max-time 2 https://127.0.0.1:3443/api/health >/dev/null 2>&1; then
+    HTTPS_OK=true
+  fi
+  if $HTTP_OK && $HTTPS_OK; then
+    log "server ready (pid $SERVER_PID) — HTTP :3000 ✓  HTTPS :3443 ✓"
     break
   fi
   if ! kill -0 $SERVER_PID 2>/dev/null; then
@@ -57,53 +96,31 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
-# ── Tailscale Serve (private HTTPS inside your tailnet) ──────────────────────
-if command -v tailscale >/dev/null 2>&1; then
-  if tailscale status --json >/dev/null 2>&1; then
-    log "configuring Tailscale Serve → https://127.0.0.1:3000"
-    # Verify the exact serve syntax for this version before using it.
-    if tailscale serve --help 2>&1 | grep -q -- '--bg'; then
-      tailscale serve --bg 3000 2>/dev/null || true
-    else
-      log "warning: 'tailscale serve --bg' not supported by this version; run 'tailscale serve --help' for syntax"
-    fi
-    # Derive the public HTTPS URL from the machine's Tailscale DNS name.
-    TS_URL=$(tailscale status --json 2>/dev/null | python3 -c "
+# Derive the public HTTPS URL from the machine's Tailscale DNS name.
+if command -v tailscale >/dev/null 2>&1 && tailscale status --json >/dev/null 2>&1; then
+  TS_URL=$(tailscale status --json 2>/dev/null | python3 -c "
 import sys, json
 try:
     data = json.load(sys.stdin)
     name = data.get('Self', {}).get('DNSName', '')
     if name:
-        print('https://' + name.rstrip('.'))
+        print('https://' + name.rstrip('.') + ':3443')
     else:
         print('')
 except Exception:
     print('')
 " 2>/dev/null || true)
-    if [ -n "$TS_URL" ]; then
-      log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-      log "🔗 Backend reachable at: $TS_URL"
-      log "   Open this URL from any device in your Tailscale tailnet."
-      log "   GitHub Pages frontend: https://abhimshr08.github.io/Rawstream/?api=$TS_URL"
-      log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    else
-      log "Tailscale Serve is configured but could not derive the ts.net URL."
-      log "   Run 'tailscale status --json' to check your DNSName."
-    fi
-  else
+  if [ -n "$TS_URL" ]; then
+    log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    log "🔗 Native HTTPS backend reachable at: $TS_URL"
+    log "   Open this URL from any device in your Tailscale tailnet."
+    log "   GitHub Pages frontend: https://abhimshr08.github.io/Rawstream/?api=$TS_URL"
     log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    log "Tailscale CLI found but you are not logged in."
-    log "   Run: tailscale up"
-    log "   Then re-run this script to get an https://<machine>.ts.net backend URL."
-    log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  else
+    log "Could not derive ts.net URL. Check 'tailscale status --json' for DNSName."
   fi
 else
-  log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-  log "Tailscale CLI not found. Install it for private HTTPS access:"
-  log "   macOS: brew install --cask tailscale   &&   tailscale up"
-  log "   Linux: curl -fsSL https://tailscale.com/install.sh | sh   &&   sudo tailscale up"
-  log "   Then re-run this script."
-  log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  log "Tailscale not logged in. Run 'tailscale up' then re-run this script for tailnet HTTPS."
 fi
 
 # Wait for the server process (runs in foreground so launchd/supervisor can track it).
