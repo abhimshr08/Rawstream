@@ -513,27 +513,29 @@ function focusActiveTorrent(torrent) {
     const now = Date.now();
     if (!torrent.done && (torrent.downloadSpeed || 0) < 50 * 1024 && now - (torrent._lastFocusAnnounceAt || 0) > 15000) {
       torrent._lastFocusAnnounceAt = now;
-      if (Array.isArray(torrent.wires) && torrent.wires.length > 20) {
+      if (Array.isArray(torrent.wires) && torrent.wires.length > 25) {
         let dropped = 0;
         for (const wire of torrent.wires) {
           if (!wire._seenAt) wire._seenAt = now;
-          const wireSpeed = typeof wire.downloadSpeed === 'function' ? wire.downloadSpeed() : 0;
-          const isStale = (wire.peerChoking && wireSpeed < 512) || wireSpeed < 512;
-          if (isStale && (now - wire._seenAt) > 15000) {
+          // Only evict peers that are actively choking us AND have sent zero bytes for 30s;
+          // never destroy unchoked seeders that are waiting for a block pipeline.
+          const isStale = Boolean(wire.peerChoking) && (wire.downloaded || 0) === 0;
+          if (isStale && (now - wire._seenAt) > 30000) {
             try { wire.destroy(); dropped++; } catch (e) {}
-            if (dropped >= 25) break;
+            if (dropped >= 8) break;
           }
         }
       }
-      // Re-assert critical priority on the first missing piece in the active playback range
+      // Re-assert critical priority on up to 3 missing pieces in the active playback range
+      // so multi-piece MP4 moov atoms (like 4-6MB opening headers) never starve.
       const reqRange = torrent._lastRequestedRange;
       if (reqRange && torrent.bitfield && torrent.pieces?.length) {
         for (let p = reqRange.startPiece; p <= reqRange.servedEndPiece && p < torrent.pieces.length; p++) {
           if (!torrent.bitfield.get(p)) {
             try {
-              torrent.select(p, Math.min(reqRange.servedEndPiece, p + 4), 255);
+              torrent.select(p, Math.min(reqRange.servedEndPiece, p + 6), 255);
               if (typeof torrent.critical === 'function') {
-                torrent.critical(p, Math.min(reqRange.servedEndPiece, p + 1));
+                torrent.critical(p, Math.min(reqRange.servedEndPiece, p + 2));
               }
             } catch (e) {}
             break;
@@ -2843,7 +2845,10 @@ app.get('/api/torrent/status', (req, res) => {
     }
     loadTorrentSources();
     if (torrentSources.has(hash) || getCachedTorrentMeta(hash)) {
-      void addTorrent(torrentSources.get(hash) || hash).catch(() => {});
+      const hasStreamingTorrent = [...activeTorrents.values()].some((v) => (v.torrent?._activeStreamCount || 0) > 0);
+      if (!hasStreamingTorrent || req.query.ensure === '1') {
+        void addTorrent(torrentSources.get(hash) || hash).catch(() => {});
+      }
       res.status(202).json({ status: 'adding', infoHash: hash });
       return;
     }
@@ -3287,13 +3292,27 @@ app.get('/api/torrent/stream', async (req, res) => {
       servedEndPiece,
       Math.max(startPiece, Math.floor((absStart + lookaheadBytes) / pieceLength))
     );
+    const reqRangeId = `${Date.now()}_${Math.random()}`;
+    if (!torrent._activeRangeMap) torrent._activeRangeMap = new Map();
+    if (!isProbe) {
+      torrent._activeRangeMap.set(reqRangeId, { from: startPiece, to: windowEnd });
+    }
     const selectedRanges = [];
     try {
       const immediateEnd = Math.min(servedEndPiece, Math.floor((absStart + 8 * 1024 * 1024) / pieceLength));
       torrent.select(startPiece, immediateEnd, priorityHigh);
       selectedRanges.push([startPiece, immediateEnd]);
       if (!isProbe && typeof torrent.critical === 'function') {
-        torrent.critical(startPiece, Math.min(servedEndPiece, startPiece + 1));
+        let firstMissing = startPiece;
+        if (torrent.bitfield) {
+          for (let p = startPiece; p <= servedEndPiece; p++) {
+            if (!torrent.bitfield.get(p)) {
+              firstMissing = p;
+              break;
+            }
+          }
+        }
+        torrent.critical(firstMissing, Math.min(servedEndPiece, firstMissing + 2));
       }
       if (windowEnd > immediateEnd) {
         torrent.select(immediateEnd + 1, windowEnd, priorityLow);
@@ -3365,17 +3384,35 @@ app.get('/api/torrent/stream', async (req, res) => {
 
     req.on('close', () => {
       stream.destroy();
-      // Drop stale selection ranges from this response, then keep a bounded
-      // ~64MB sequential read-ahead active ahead of the playback cursor for
-      // browser requests so buffering continues between 32MB range bursts.
+      if (torrent._activeRangeMap) torrent._activeRangeMap.delete(reqRangeId);
+      // Only drop selection ranges when no other active HTTP stream on this torrent
+      // still needs them — preventing short probes/checks from cancelling opening moov pieces.
+      const otherRanges = torrent._activeRangeMap ? [...torrent._activeRangeMap.values()] : [];
+      const isCoveredByOther = (piece) => otherRanges.some((r) => piece >= r.from && piece <= r.to);
       try {
-        for (const [from, to] of selectedRanges) {
-          if (to >= from) torrent.deselect(from, to);
+        if (otherRanges.length === 0) {
+          for (const [from, to] of selectedRanges) {
+            if (to >= from) torrent.deselect(from, to);
+          }
+          if (windowEnd >= windowStart) torrent.deselect(windowStart, windowEnd);
+        } else {
+          // Deselect only sub-ranges outside remaining concurrent requests
+          for (const [from, to] of selectedRanges) {
+            let runStart = null;
+            for (let p = from; p <= to; p++) {
+              if (!isCoveredByOther(p)) {
+                if (runStart === null) runStart = p;
+              } else if (runStart !== null) {
+                torrent.deselect(runStart, p - 1);
+                runStart = null;
+              }
+            }
+            if (runStart !== null) torrent.deselect(runStart, to);
+          }
         }
-        if (windowEnd >= windowStart) torrent.deselect(windowStart, windowEnd);
 
         const prevAhead = torrent._readaheadSelection;
-        if (prevAhead && prevAhead.end >= prevAhead.start) {
+        if (prevAhead && prevAhead.end >= prevAhead.start && otherRanges.length === 0) {
           torrent.deselect(prevAhead.start, prevAhead.end);
           torrent._readaheadSelection = null;
         }
