@@ -3055,7 +3055,7 @@ body.is-fullscreen-active {
   font-family: var(--sans);
   font-size: 0.9rem;
   font-weight: 500;
-  color: var(--ink);
+  color: #F8FAFC;
   text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
 }
 

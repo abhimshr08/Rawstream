@@ -881,8 +881,11 @@ export default function App() {
     return videoObj;
   };
 
+  const loadSeqRef = useRef(0);
+
   // Loading Streams
   const loadVideoFromUrl = async (url, customTitle = null, resumeSource = null) => {
+    const reqId = ++loadSeqRef.current;
     clearTorrentPolling();
     setTorrentStats(null);
     setSelectedQuality('original');
@@ -890,10 +893,11 @@ export default function App() {
 
     const service = detectService(url);
     if (service === 'torrent') {
-      loadTorrent(url, resumeSource);
+      loadTorrent(url, resumeSource, reqId);
       return;
     }
 
+    setCurrentVideo(null);
     setPlayerLoading(true);
     setPlayerLoaderMessage('Analyzing media stream...');
     logDebug(`Analyzing media stream for service: ${service}...`);
@@ -1113,14 +1117,17 @@ export default function App() {
 
   // Poll the backend until the torrent metadata is resolved (piece count > 0),
   // then retry fetchTorrentInfo. Returns the resolved info or null on timeout.
-  const waitForTorrentReady = async (infoHash, maxWaitMs = 120000) => {
+  const waitForTorrentReady = async (infoHash, maxWaitMs = 120000, onStatus = null, isStale = null) => {
     const start = Date.now();
-    const interval = 3000;
+    const interval = 2500;
     while (Date.now() - start < maxWaitMs) {
+      if (isStale && isStale()) return null;
       try {
         const res = await fetchWithTunnel(`${apiBaseUrl}/api/torrent/status?infoHash=${encodeURIComponent(infoHash)}`);
+        if (isStale && isStale()) return null;
         if (res.ok) {
           const data = await res.json();
+          if (onStatus && data) onStatus(data);
           if (data.pieceCount && data.pieceCount > 0) {
             // Metadata resolved — retry info endpoint for full payload
             return await fetchTorrentInfo(
@@ -1156,7 +1163,10 @@ export default function App() {
     return videoFiles[0];
   };
 
-  const loadTorrent = async (torrentSource, resumeSource = null) => {
+  const loadTorrent = async (torrentSource, resumeSource = null, explicitReqId = null) => {
+    const reqId = explicitReqId ?? ++loadSeqRef.current;
+    const isStale = () => reqId !== loadSeqRef.current;
+    setCurrentVideo(null);
     setPlayerLoading(true);
     setPlayerLoaderMessage('Processing torrent data...');
     logDebug('Processing torrent data...');
@@ -1296,25 +1306,54 @@ export default function App() {
             logDebug(`[Torrent Probe] Background probe failed: ${err.message}`);
           });
       } else {
-        // No files yet (e.g. magnet link), keep loading spinner active
+        // No files yet (e.g. magnet link): open player loading stage & flow pipeline immediately
         setPlayerLoading(true);
-        setPlayerLoaderMessage('Resolving torrent files list...');
-        setTorrentStats(null);
+        setPlayerLoaderMessage('Finding peers');
+        setTorrentStats({
+          name: initialInfo.name || 'Resolving torrent metadata…',
+          status: 'adding',
+          numPeers: 0,
+          numSeeds: 0,
+          downloadSpeed: 0,
+          uploadSpeed: 0,
+          progress: 0,
+          piecesDownloaded: 0,
+        });
       }
 
       if ((!initialInfo.files || initialInfo.files.length === 0) && magnetUri) {
-        fetchTorrentInfo(magnetUri, 40000).then(async (backendInfo) => {
+        const noBackend = isOfflineMode || (isStaticHost() && !apiBaseUrl) || backendReachable === false;
+        const infoPromise = noBackend
+          ? Promise.resolve(null)
+          : fetchTorrentInfo(magnetUri, 40000);
+
+        infoPromise.then(async (backendInfo) => {
+          if (isStale()) return;
           if (backendInfo && backendInfo.status === 'adding') {
-            // Backend is resolving metadata in the background — poll until ready.
+            // Backend is resolving metadata in the background — poll until ready while keeping pipeline live.
             logDebug(`[Torrent] Backend adding torrent ${backendInfo.infoHash}, waiting for metadata...`);
             setPlayerLoaderMessage('Resolving torrent metadata (finding peers)...');
-            const resolved = await waitForTorrentReady(backendInfo.infoHash, 180000);
+            const resolved = await waitForTorrentReady(
+              backendInfo.infoHash,
+              180000,
+              (statusData) => {
+                if (isStale()) return;
+                setTorrentStats((prev) => ({
+                  ...(prev || {}),
+                  ...statusData,
+                  name: statusData.name || initialInfo.name || prev?.name || 'Torrent stream',
+                }));
+              },
+              isStale
+            );
+            if (isStale()) return;
             if (resolved && resolved.infoHash === initialInfo.infoHash) {
               backendInfo = resolved;
             } else {
               backendInfo = null;
             }
           }
+          if (isStale()) return;
 
           if (backendInfo && backendInfo.infoHash === initialInfo.infoHash) {
             const mergedInfo = {
@@ -1409,7 +1448,7 @@ export default function App() {
               addToast('No files found in torrent.', 'error');
               setPlayerLoading(false);
             }
-          } else if (isStaticHost() && backendReachable === false) {
+          } else if (isOfflineMode || (isStaticHost() && (!apiBaseUrl || backendReachable === false))) {
             // Only force browser P2P if backend is genuinely offline/unreachable on static hosts
             logDebug('[Torrent] Backend unreachable on static host. Falling back to browser P2P mode.');
             const p2pFileIndex = (resumeFileIndex !== null) ? resumeFileIndex : 0;
@@ -1515,6 +1554,9 @@ export default function App() {
     const url = streamUrlInput.trim();
     if (!url) return;
     loadVideoFromUrl(url);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const pasteFromClipboard = async () => {
@@ -1774,8 +1816,8 @@ export default function App() {
       ) : (
       <div className={`main-layout ${showHistory ? '' : 'sidebar-collapsed'}`}>
         <main className="player-panel">
-          {/* Show Add a title inline only when user has no history yet, or inside the + Add link modal */}
-          {(showAddModal || (!currentVideo && historyList.length === 0) || dragOver) && (
+          {/* Show Add a title inline only when user has no history yet and nothing is loading, or inside the + Add link modal */}
+          {(showAddModal || (!currentVideo && !playerLoading && historyList.length === 0) || dragOver) && (
             <div
               className={showAddModal ? 'add-modal-backdrop' : 'add-inline-wrap'}
               onClick={(e) => {
@@ -1911,8 +1953,8 @@ export default function App() {
             apiBaseUrl={apiBaseUrl}
           />
 
-          {/* 3D Cylindrical "Continue watching" carousel (hidden while a movie is playing) */}
-          {!currentVideo && (
+          {/* 3D Cylindrical "Continue watching" carousel (hidden while a movie is opening or playing) */}
+          {!currentVideo && !playerLoading && (
             <FilmStripRail
               list={historyList}
               currentVideoId={currentVideo?.id}

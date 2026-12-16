@@ -254,8 +254,8 @@ export default function Player({
     !!attachedMediaSrc ||
     isPlaying ||
     videoReadyState >= 2;
-  const isIdleStage = showPlaceholder && !hasActiveMedia && !videoError;
-  const showIdlePlaceholder = isIdleStage && !playerLoading;
+  const isIdleStage = showPlaceholder && !hasActiveMedia && !videoError && !playerLoading;
+  const showIdlePlaceholder = isIdleStage;
   const isTvBrowser = typeof navigator !== 'undefined' && (
     /SmartTV|Tizen|WebOS|LG\sBrowser|LG\sTV|JioSphere|Jio\sSphere|JioPages|Jio\sPages|SamsungTV|SonyTV|AppleTV|Panasonic|Philips|Viera|Roku|Opera\sTV|NetCast|DuneHD|Vizio/i.test(navigator.userAgent)
   );
@@ -2949,7 +2949,7 @@ export default function Player({
       {/* Loading Overlay */}
       {(isBuffering || playerLoading) && (
         <FilmLeaderLoader
-          isTorrent={currentVideo?.service === 'torrent'}
+          isTorrent={currentVideo?.service === 'torrent' || (playerLoading && !!torrentInfo)}
           torrentStats={torrentStats}
           loaderMessage={playerLoaderMessage || loaderMessage}
           reduceMotion={disableFx}
