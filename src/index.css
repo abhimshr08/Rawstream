@@ -3067,9 +3067,18 @@ body.is-fullscreen-active {
   display: none;
 }
 
-.app-container>*:not(.fluid-backdrop-layer):not(.app-header) {
+.app-container>*:not(.fluid-backdrop-layer):not(.app-header):not(.auth-overlay):not(.toast-container):not(dialog) {
   position: relative;
   z-index: 1;
+}
+.auth-overlay {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 1000 !important;
+}
+.toast-container {
+  position: fixed !important;
+  z-index: 1100 !important;
 }
 
 /* Floating Liquid-Glass Top Pill Bar (always crisp & above everything) */
