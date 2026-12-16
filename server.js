@@ -883,17 +883,13 @@ function verifyExistingPiecesFromDisk(torrent) {
       if (torrent.destroyed || !torrent.bitfield || !torrent._hashes?.[idx] || torrent.bitfield.get(idx)) {
         return res(false);
       }
-      torrent.store.get(idx, (err, buf) => {
-        if (err || !buf || torrent.destroyed || !torrent.bitfield || torrent.bitfield.get(idx)) {
-          return res(false);
-        }
-        try {
-          const hex = crypto.createHash('sha1').update(buf).digest('hex');
-          if (hex === torrent._hashes[idx]) {
+      torrent._verifyPiece(idx, (err, match) => {
+        if (!err && match && !torrent.destroyed && torrent.bitfield && !torrent.bitfield.get(idx)) {
+          try {
             torrent._markVerified(idx);
             return res(true);
-          }
-        } catch (e) { /* ignore */ }
+          } catch (e) { /* ignore */ }
+        }
         res(false);
       });
     });
