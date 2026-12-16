@@ -4188,7 +4188,8 @@ body.is-fullscreen-active {
 .cylinder-stage.cylinder-webgl-stage {
   position: relative;
   width: 100vw !important;
-  height: clamp(500px, 72vh, 660px) !important;
+  height: calc(100vh - 104px) !important;
+  min-height: 540px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4207,9 +4208,9 @@ body.is-fullscreen-active {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  width: min(940px, 80vw);
-  height: clamp(200px, 28vh, 250px);
-  border-radius: 18px;
+  width: min(1060px, 84vw);
+  height: clamp(230px, 32vh, 300px);
+  border-radius: 22px;
   background: rgba(255, 255, 255, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.92);
   -webkit-backdrop-filter: blur(20px) saturate(165%);
@@ -4221,9 +4222,9 @@ body.is-fullscreen-active {
 .cylinder-center-overlay {
   position: absolute;
   left: 50%;
-  bottom: clamp(104px, 16vh, 138px);
+  bottom: 12.5%;
   transform: translateX(-50%);
-  width: clamp(250px, 24vw, 360px);
+  width: clamp(260px, 27vw, 390px);
   display: flex;
   align-items: center;
   gap: 0.85rem;
@@ -4237,8 +4238,8 @@ body.is-fullscreen-active {
 .cylinder-center-overlay:active {
   transform: translateX(-50%) scale(0.98);
 }
-.cylinder-nav-prev { left: max(0.75rem, calc(50% - 345px)) !important; }
-.cylinder-nav-next { right: max(0.75rem, calc(50% - 345px)) !important; }
+.cylinder-nav-prev { left: max(1rem, calc(50% - 415px)) !important; }
+.cylinder-nav-next { right: max(1rem, calc(50% - 415px)) !important; }
 .cylinder-play-circle {
   width: 52px !important;
   height: 52px !important;
@@ -4369,11 +4370,12 @@ body.is-fullscreen-active {
     display: none;
   }
   .cylinder-stage.cylinder-webgl-stage {
-    height: clamp(390px, 60vh, 470px) !important;
+    height: calc(var(--vh, 1vh) * 100 - 92px) !important;
+    min-height: 440px !important;
   }
   .cylinder-center-overlay {
-    width: 246px;
-    bottom: clamp(80px, 11.5vh, 110px);
+    width: 268px;
+    bottom: 21%;
   }
   .cylinder-wing-band {
     display: none !important;

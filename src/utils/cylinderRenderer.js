@@ -134,7 +134,7 @@ export function paintPosterCanvas(canvas, { title, img, fallbackColors, isCenter
   if (line) lines.push(line);
   const visibleLines = lines.slice(-3);
 
-  const bottomPad = isCenter ? 215 : 88;
+  const bottomPad = isCenter ? 225 : 88;
   const lineHeight = fontSize * 1.12;
   visibleLines.forEach((ln, idx) => {
     const y = size - bottomPad - (visibleLines.length - 1 - idx) * lineHeight;

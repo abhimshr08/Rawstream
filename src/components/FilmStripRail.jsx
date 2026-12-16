@@ -237,7 +237,7 @@ export default function FilmStripRail({
         return;
       }
 
-      const dt = Math.min(0.08, Math.max(0.001, (now - lastTime) / 1000));
+      const dt = Math.min(0.35, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
       const rect = canvas.getBoundingClientRect();
@@ -257,7 +257,7 @@ export default function FilmStripRail({
         while (diff > half) diff -= n;
         while (diff < -half) diff += n;
       }
-      const alpha = 1 - Math.exp(-11 * dt);
+      const alpha = 1 - Math.exp(-12 * dt);
       scrollPosRef.current += diff * alpha;
       if (Math.abs(diff) < 0.002) scrollPosRef.current = targetIndexRef.current;
       if (n > 0) {
@@ -267,16 +267,16 @@ export default function FilmStripRail({
       const cssW = rect.width || 1200;
       const isMobile = cssW <= 640;
 
-      // Cylinder calibrated for crisp big center card (~500px desktop / ~300px mobile) + curved sides
+      // Full-screen hero cylinder: stage grows to 100vh-104px so all 3 curved cards scale up proportionally
       hitBoxesRef.current = engine.renderFrame({
         width: w,
         height: h,
-        radius: isMobile ? 1.05 : 1.18,
-        camZ: isMobile ? 2.65 : 2.75,
-        fovDeg: isMobile ? 36 : 31,
+        radius: isMobile ? 1.10 : 1.18,
+        camZ: isMobile ? 2.68 : 2.70,
+        fovDeg: isMobile ? 45 : 33,
         cardArc: isMobile ? 0.58 : 0.58,
-        cardHeight: isMobile ? 0.64 : 0.70,
-        slotAngle: isMobile ? 0.94 : 0.88,
+        cardHeight: isMobile ? 0.72 : 0.70,
+        slotAngle: isMobile ? 0.98 : 0.90,
         scrollPos: scrollPosRef.current,
         cards: items,
       });
