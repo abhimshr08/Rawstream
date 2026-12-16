@@ -104,6 +104,8 @@ export default function FilmStripRail({
   const canvasRef = useRef(null);
   const engineRef = useRef(null);
   const hitBoxesRef = useRef([]);
+  const prevBtnRef = useRef(null);
+  const nextBtnRef = useRef(null);
   const scrollPosRef = useRef(0);
   const targetIndexRef = useRef(0);
   const touchStartXRef = useRef(null);
@@ -267,19 +269,41 @@ export default function FilmStripRail({
       const cssW = rect.width || 1200;
       const isMobile = cssW <= 640;
 
-      // Full-screen hero cylinder: wider slotAngle leaves open wing space for < and > arrows
-      hitBoxesRef.current = engine.renderFrame({
+      // 6-slot 360° ring (60° spacing = Math.PI/3) so back-facing cards render behind in the gaps
+      const res = engine.renderFrame({
         width: w,
         height: h,
-        radius: isMobile ? 1.10 : 1.18,
-        camZ: isMobile ? 2.68 : 2.74,
-        fovDeg: isMobile ? 45 : 33,
-        cardArc: isMobile ? 0.58 : 0.55,
-        cardHeight: isMobile ? 0.72 : 0.68,
-        slotAngle: isMobile ? 0.98 : 0.96,
+        radius: isMobile ? 1.12 : 1.22,
+        camZ: isMobile ? 2.74 : 3.35,
+        fovDeg: isMobile ? 46 : 26,
+        cardArc: isMobile ? 0.56 : 0.62,
+        cardHeight: isMobile ? 0.72 : 0.76,
+        slotAngle: Math.PI / 3,
         scrollPos: scrollPosRef.current,
         cards: items,
       });
+      hitBoxesRef.current = res.hitBoxes;
+
+      // Position < and > arrows dynamically dead-center between the posters on any monitor width
+      if (!isMobile) {
+        if (prevBtnRef.current) {
+          prevBtnRef.current.style.left = `${(res.leftArrowPct * 100).toFixed(2)}%`;
+          prevBtnRef.current.style.right = 'auto';
+        }
+        if (nextBtnRef.current) {
+          nextBtnRef.current.style.left = `${(res.rightArrowPct * 100).toFixed(2)}%`;
+          nextBtnRef.current.style.right = 'auto';
+        }
+      } else {
+        if (prevBtnRef.current) {
+          prevBtnRef.current.style.left = '0.4rem';
+          prevBtnRef.current.style.right = 'auto';
+        }
+        if (nextBtnRef.current) {
+          nextBtnRef.current.style.left = 'auto';
+          nextBtnRef.current.style.right = '0.4rem';
+        }
+      }
 
       rafId = requestAnimationFrame(draw);
     };
@@ -376,9 +400,6 @@ export default function FilmStripRail({
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
         >
-          {/* Unified frosted off-white wing band behind the WebGL cylinder */}
-          <div className="cylinder-wing-band" aria-hidden="true" />
-
           <canvas
             ref={canvasRef}
             className="cylinder-webgl-canvas"
@@ -408,6 +429,7 @@ export default function FilmStripRail({
           {items.length > 1 && (
             <>
               <button
+                ref={prevBtnRef}
                 type="button"
                 className="cylinder-nav-btn cylinder-nav-prev"
                 aria-label="Previous title"
@@ -416,6 +438,7 @@ export default function FilmStripRail({
                 <ChevronLeft size={22} />
               </button>
               <button
+                ref={nextBtnRef}
                 type="button"
                 className="cylinder-nav-btn cylinder-nav-next"
                 aria-label="Next title"

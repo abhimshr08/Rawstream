@@ -1,7 +1,9 @@
 /**
- * Lightweight WebGL1 3D Cylindrical Carousel Renderer (~4 KB, zero dependencies).
- * Maps crisp rounded-square poster textures onto true curved cylinder arcs so
- * side cards wrap smoothly away from the viewer in real perspective.
+ * Double-sided 360° WebGL1 3D Cylindrical Carousel Renderer.
+ * Renders a 6-card cylinder ring in painter's order (z back-to-front):
+ * - Front-facing cards (0°, ±60°): crisp rounded-square poster artwork + baked title.
+ * - Back-facing cards (±120°, 180°): flipped warm off-white card backs moving
+ *   physically behind the posters as the cylinder rotates.
  */
 
 const VS_SRC = `
@@ -26,10 +28,21 @@ const FS_SRC = `
   varying vec2 vUv;
   varying float vDepth;
   void main() {
-    vec4 col = texture2D(uTex, vUv);
-    if (col.a < 0.01) discard;
-    float light = mix(uShade, 1.0, clamp((vDepth + 0.2) / 1.35, 0.0, 1.0));
-    gl_FragColor = vec4(col.rgb * light, col.a);
+    if (gl_FrontFacing) {
+      vec4 col = texture2D(uTex, vUv);
+      if (col.a < 0.02) discard;
+      float light = mix(uShade, 1.0, clamp((vDepth + 0.25) / 1.4, 0.0, 1.0));
+      gl_FragColor = vec4(col.rgb * light, col.a);
+    } else {
+      // Sample mirrored U for rounded silhouette mask + faint flipped artwork bleed
+      vec4 flipped = texture2D(uTex, vec2(1.0 - vUv.x, vUv.y));
+      if (flipped.a < 0.02) discard;
+      // Crisp warm matte off-white card back matching ElevenLabs cylinder back-faces
+      vec3 paper = vec3(0.988, 0.984, 0.974);
+      vec3 tint = mix(paper, flipped.rgb, 0.05);
+      float backLight = mix(0.96, 1.0, clamp((vDepth + 1.2) / 1.2, 0.0, 1.0));
+      gl_FragColor = vec4(tint * backLight, flipped.a * 0.98);
+    }
   }
 `;
 
@@ -77,14 +90,12 @@ export function paintPosterCanvas(canvas, { title, img, fallbackColors, isCenter
   roundRectPath(ctx, 4, 4, size - 8, size - 8, 64);
   ctx.clip();
 
-  // Base editorial gradient
   const grad = ctx.createLinearGradient(0, 0, size, size);
   grad.addColorStop(0, fallbackColors[0]);
   grad.addColorStop(1, fallbackColors[1]);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
-  // Cover-fit poster image if loaded
   if (img && img.complete && img.naturalWidth > 0) {
     const iw = img.naturalWidth;
     const ih = img.naturalHeight;
@@ -94,21 +105,18 @@ export function paintPosterCanvas(canvas, { title, img, fallbackColors, isCenter
     ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
   }
 
-  // Smooth lower legibility scrim
-  const scrim = ctx.createLinearGradient(0, size * 0.42, 0, size);
+  const scrim = ctx.createLinearGradient(0, size * 0.44, 0, size);
   scrim.addColorStop(0, 'rgba(10, 14, 28, 0)');
-  scrim.addColorStop(0.55, 'rgba(10, 14, 28, 0.38)');
+  scrim.addColorStop(0.55, 'rgba(10, 14, 28, 0.36)');
   scrim.addColorStop(1, 'rgba(10, 14, 28, 0.88)');
   ctx.fillStyle = scrim;
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle top highlight rim
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
   ctx.lineWidth = 4;
   roundRectPath(ctx, 6, 6, size - 12, size - 12, 62);
   ctx.stroke();
 
-  // Crisp editorial movie title baked onto texture so it warps around the cylinder
   ctx.fillStyle = '#FFFFFF';
   ctx.textBaseline = 'bottom';
   ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
@@ -169,6 +177,8 @@ export function createCylinderEngine(canvas) {
 
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  // Render both front and back faces so cards wrapping past ±90° show their off-white flipped backs
+  gl.disable(gl.CULL_FACE);
 
   const SEGS = 36;
   const vertBuf = new Float32Array((SEGS + 1) * 2 * 5);
@@ -206,38 +216,59 @@ export function createCylinderEngine(canvas) {
     gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 20, 12);
 
     const n = cards.length;
-    if (n === 0) return [];
+    if (n === 0) return { hitBoxes: [], leftArrowPct: 0.25, rightArrowPct: 0.75 };
 
-    // Draw visible curved cards back-to-front so center overlaps properly
+    // Populate a full 6-slot 360° ring (60° spacing) so there are always
+    // 3 front posters (0°, ±60°) AND back-facing off-white flipped cards (±120°, 180°)
+    const RING_SLOTS = 6;
+    const baseIdx = Math.round(scrollPos);
+    const frac = scrollPos - baseIdx;
     const drawList = [];
-    for (let i = 0; i < n; i += 1) {
-      let delta = i - scrollPos;
-      if (n > 1) {
-        const half = n / 2;
-        while (delta > half) delta -= n;
-        while (delta < -half) delta += n;
-      }
-      if (Math.abs(delta) > 1.38) continue;
-      drawList.push({ i, delta, angle: delta * slotAngle });
+
+    for (let s = -2; s <= 3; s += 1) {
+      const slotPos = s - frac;
+      // Wrap relative slot smoothly into (-3, +3]
+      let wrapped = slotPos;
+      while (wrapped > 3) wrapped -= RING_SLOTS;
+      while (wrapped <= -3) wrapped += RING_SLOTS;
+
+      const angle = wrapped * slotAngle;
+      const itemIdx = (((baseIdx + s) % n) + n) % n;
+      drawList.push({
+        itemIdx,
+        delta: wrapped,
+        angle,
+        depth: Math.cos(angle),
+      });
     }
-    drawList.sort((a, b) => Math.abs(b.angle) - Math.abs(a.angle));
+
+    // Painter's order: farthest back-facing cards first (-cos), front-center last (+cos)
+    drawList.sort((a, b) => a.depth - b.depth);
 
     const halfH = cardHeight / 2;
     const hitBoxes = [];
 
-    for (const item of drawList) {
-      const tex = textures.get(item.i);
+    const projectX = (a) => {
+      const x = radius * Math.sin(a);
+      const z = radius * Math.cos(a);
+      const viewZ = camZ - z;
+      const ndcX = (x * proj[0]) / viewZ;
+      return (ndcX * 0.5 + 0.5);
+    };
+
+    for (const slot of drawList) {
+      const tex = textures.get(slot.itemIdx);
       if (!tex) continue;
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.uniform1f(uShade, Math.abs(item.delta) < 0.2 ? 0.96 : 0.84);
+      gl.uniform1f(uShade, Math.abs(slot.delta) < 0.25 ? 0.97 : 0.88);
 
-      const startA = item.angle - cardArc / 2;
-      const endA = item.angle + cardArc / 2;
+      const startA = slot.angle - cardArc / 2;
+      const endA = slot.angle + cardArc / 2;
       let ptr = 0;
-      for (let s = 0; s <= SEGS; s += 1) {
-        const u = s / SEGS;
+      for (let seg = 0; seg <= SEGS; seg += 1) {
+        const u = seg / SEGS;
         const a = startA + u * (endA - startA);
         const x = radius * Math.sin(a);
         const z = radius * Math.cos(a);
@@ -260,25 +291,29 @@ export function createCylinderEngine(canvas) {
       gl.bufferData(gl.ARRAY_BUFFER, vertBuf, gl.DYNAMIC_DRAW);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, (SEGS + 1) * 2);
 
-      // Compute projected 2D bounding X range for click detection
-      const projectX = (a) => {
-        const x = radius * Math.sin(a);
-        const z = radius * Math.cos(a);
-        const viewZ = camZ - z;
-        const ndcX = (x * proj[0]) / viewZ;
-        return (ndcX * 0.5 + 0.5);
-      };
-      const x0 = projectX(startA);
-      const x1 = projectX(endA);
-      hitBoxes.push({
-        idx: item.i,
-        delta: item.delta,
-        minX: Math.min(x0, x1),
-        maxX: Math.max(x0, x1),
-      });
+      // Only register front-hemisphere cards as interactive hit targets
+      if (Math.abs(slot.delta) <= 1.25) {
+        const x0 = projectX(startA);
+        const x1 = projectX(endA);
+        hitBoxes.push({
+          idx: slot.itemIdx,
+          delta: slot.delta,
+          minX: Math.min(x0, x1),
+          maxX: Math.max(x0, x1),
+        });
+      }
     }
 
-    return hitBoxes;
+    // Exact midpoints between center card and left/right front cards on any screen aspect ratio
+    const leftEdgeCenter = projectX(-cardArc / 2);
+    const rightEdgeCenter = projectX(cardArc / 2);
+    const innerEdgeLeft = projectX(-slotAngle + cardArc / 2);
+    const innerEdgeRight = projectX(slotAngle - cardArc / 2);
+
+    const leftArrowPct = (innerEdgeLeft + leftEdgeCenter) / 2;
+    const rightArrowPct = (rightEdgeCenter + innerEdgeRight) / 2;
+
+    return { hitBoxes, leftArrowPct, rightArrowPct };
   }
 
   function destroy() {
