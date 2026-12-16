@@ -45,8 +45,6 @@ fi
 if command -v tailscale >/dev/null 2>&1; then
   if tailscale status --json >/dev/null 2>&1; then
     log "generating/renewing Tailscale TLS certificate..."
-    # Reset any existing tailscale serve proxy so native HTTPS on :3443 is used directly
-    tailscale serve reset 2>/dev/null || true
     # Generate certs into .certs/ (gitignored)
     mkdir -p .certs
     TAILSCALE_BIN="${TAILSCALE_BIN:-tailscale}"
@@ -63,6 +61,7 @@ if command -v tailscale >/dev/null 2>&1; then
     else
       log "warning: failed to generate Tailscale cert; native HTTPS on :3443 may not start"
     fi
+    "$TAILSCALE_BIN" funnel --bg 3000 >/dev/null 2>&1 || true
   else
     log "Tailscale CLI found but you are not logged in. Run: tailscale up"
   fi
