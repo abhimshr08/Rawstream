@@ -1855,6 +1855,8 @@ export default function App() {
           <FilmStripRail
             list={historyList}
             currentVideoId={currentVideo?.id}
+            isPlayerActive={Boolean(currentVideo)}
+            reduceMotion={disableFx}
             onSelect={(item) => {
               const open = () => {
                 handleUrlInputChange(item.originalUrl);

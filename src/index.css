@@ -3846,3 +3846,224 @@ body.is-fullscreen-active {
     padding: 0.35rem 0.65rem;
   }
 }
+
+/* 3D Cylindrical Film-Strip Carousel -> Horizontal Unroll */
+.cylinder-stage {
+  position: relative;
+  width: 100%;
+  height: 310px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  perspective: 1200px;
+  overflow: hidden;
+  margin-top: 0.35rem;
+}
+.cylinder-wing {
+  position: absolute;
+  top: 50%;
+  width: min(360px, 42vw);
+  height: 150px;
+  transform: translateY(-50%);
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  border-radius: 22px;
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+  box-shadow: 0 18px 40px -22px rgba(79, 70, 229, 0.16);
+  pointer-events: none;
+  z-index: 1;
+}
+.cylinder-wing-left {
+  left: 50%;
+  transform: translate(-106%, -50%) perspective(900px) rotateY(14deg);
+}
+.cylinder-wing-right {
+  left: 50%;
+  transform: translate(6%, -50%) perspective(900px) rotateY(-14deg);
+}
+.cylinder-viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-style: preserve-3d;
+  z-index: 5;
+}
+.cylinder-card {
+  position: absolute !important;
+  width: clamp(220px, 26vw, 276px) !important;
+  height: 276px !important;
+  background: var(--card-bg, linear-gradient(145deg, #1E1B4B 0%, #4338CA 52%, #0EA5E9 100%)) !important;
+  border-radius: 24px !important;
+  border: 1px solid rgba(255, 255, 255, 0.34) !important;
+  padding: 1rem 1.1rem !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: space-between !important;
+  text-align: left !important;
+  color: #FFFFFF !important;
+  box-shadow:
+    0 26px 56px -18px rgba(15, 23, 42, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35) !important;
+  transition:
+    transform 0.62s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.5s ease,
+    box-shadow 0.3s ease !important;
+  cursor: pointer;
+  overflow: hidden;
+  backface-visibility: hidden;
+}
+.cylinder-card:hover {
+  box-shadow:
+    0 32px 64px -16px rgba(79, 70, 229, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.5) !important;
+}
+.cylinder-sprockets-top,
+.cylinder-sprockets-bottom {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  height: 5px;
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.32) 0 10px,
+    transparent 10px 20px
+  );
+  border-radius: 2px;
+  pointer-events: none;
+}
+.cylinder-sprockets-top { top: 8px; }
+.cylinder-sprockets-bottom { bottom: 8px; }
+
+.cylinder-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+.cylinder-source-pill {
+  align-self: flex-start;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #FFFFFF;
+}
+.cylinder-card-title {
+  font-family: var(--display);
+  font-size: clamp(1.08rem, 1.45vw, 1.32rem);
+  font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+  color: #FFFFFF;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
+}
+.cylinder-card-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  margin-bottom: 0.55rem;
+}
+.cylinder-play-circle {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  color: #0F172A;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+}
+.cylinder-meta-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  flex: 1;
+  min-width: 0;
+}
+.cylinder-meta-text {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.88);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cylinder-progress-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.26);
+  overflow: hidden;
+}
+.cylinder-progress-fill {
+  display: block;
+  height: 100%;
+  background: #FFFFFF;
+  border-radius: 999px;
+}
+
+.cylinder-nav-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 30;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 8px 20px -8px rgba(15, 23, 42, 0.18);
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+.cylinder-nav-btn:hover {
+  background: #FFFFFF;
+  transform: translateY(-50%) scale(1.06);
+}
+.cylinder-nav-prev { left: max(0.5rem, calc(50% - 210px)); }
+.cylinder-nav-next { right: max(0.5rem, calc(50% - 210px)); }
+
+.film-strip-track.is-unrolled {
+  animation: stripUnroll 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes stripUnroll {
+  from {
+    opacity: 0.5;
+    transform: perspective(1000px) rotateX(8deg) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(1000px) rotateX(0deg) scale(1);
+  }
+}
+
+@media (max-width: 640px) {
+  .cylinder-stage {
+    height: 270px;
+  }
+  .cylinder-card {
+    width: 210px !important;
+    height: 242px !important;
+  }
+  .cylinder-wing {
+    display: none;
+  }
+  .cylinder-nav-prev { left: 0.25rem; }
+  .cylinder-nav-next { right: 0.25rem; }
+}
