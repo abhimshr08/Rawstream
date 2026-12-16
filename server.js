@@ -240,7 +240,7 @@ async function getTorrentClient() {
           'dht.aelitis.com:6881'
         ]
       },
-      maxConns: 200,
+      maxConns: 300,
       // WebTorrent defaults to choking seeders, which makes some clients
       // reciprocate by choking us. That stalls mid-file seeks on swarms made
       // almost entirely of seeders (common for older movies).
@@ -491,6 +491,12 @@ function focusActiveTorrent(torrent) {
       if (other.pieces?.length) {
         try { other.deselect(0, other.pieces.length - 1); } catch (e) {}
       }
+      // Trim wires on idle background torrents so sockets stay free for the active movie
+      if (Array.isArray(other.wires) && other.wires.length > 6) {
+        for (const w of other.wires.slice(6)) {
+          try { w.destroy(); } catch (e) {}
+        }
+      }
     }
     // Immediately retire idle FFmpeg transcodes from other torrents so they
     // never keep background piece requests or CPU busy after switching movies.
@@ -505,15 +511,32 @@ function focusActiveTorrent(torrent) {
       }
     }
     const now = Date.now();
-    if (!torrent.done && (torrent.downloadSpeed || 0) < 50 * 1024 && now - (torrent._lastFocusAnnounceAt || 0) > 20000) {
+    if (!torrent.done && (torrent.downloadSpeed || 0) < 50 * 1024 && now - (torrent._lastFocusAnnounceAt || 0) > 15000) {
       torrent._lastFocusAnnounceAt = now;
-      if (Array.isArray(torrent.wires) && torrent.wires.length > 30) {
+      if (Array.isArray(torrent.wires) && torrent.wires.length > 20) {
         let dropped = 0;
         for (const wire of torrent.wires) {
           if (!wire._seenAt) wire._seenAt = now;
-          if (wire.peerChoking && (wire.downloaded || 0) === 0 && (now - wire._seenAt) > 15000) {
+          const wireSpeed = typeof wire.downloadSpeed === 'function' ? wire.downloadSpeed() : 0;
+          const isStale = (wire.peerChoking && wireSpeed < 512) || wireSpeed < 512;
+          if (isStale && (now - wire._seenAt) > 15000) {
             try { wire.destroy(); dropped++; } catch (e) {}
-            if (dropped >= 20) break;
+            if (dropped >= 25) break;
+          }
+        }
+      }
+      // Re-assert critical priority on the first missing piece in the active playback range
+      const reqRange = torrent._lastRequestedRange;
+      if (reqRange && torrent.bitfield && torrent.pieces?.length) {
+        for (let p = reqRange.startPiece; p <= reqRange.servedEndPiece && p < torrent.pieces.length; p++) {
+          if (!torrent.bitfield.get(p)) {
+            try {
+              torrent.select(p, Math.min(reqRange.servedEndPiece, p + 4), 255);
+              if (typeof torrent.critical === 'function') {
+                torrent.critical(p, Math.min(reqRange.servedEndPiece, p + 1));
+              }
+            } catch (e) {}
+            break;
           }
         }
       }
@@ -3042,6 +3065,7 @@ app.get('/api/torrent/stream', async (req, res) => {
     if (!isProbe) {
       torrent._activeStreamCount = (torrent._activeStreamCount || 0) + 1;
       streamCountHeld = true;
+      if (typeof torrent.setMaxListeners === 'function') torrent.setMaxListeners(60);
       focusActiveTorrent(torrent);
       ensureFocusTimer(torrent);
     }
@@ -3143,6 +3167,9 @@ app.get('/api/torrent/stream', async (req, res) => {
     const absServedEnd = fileOffset + servedEnd;
     const startPiece = Math.max(0, Math.min(lastPiece, Math.floor(absStart / pieceLength)));
     const servedEndPiece = Math.max(startPiece, Math.min(lastPiece, Math.floor(absServedEnd / pieceLength)));
+    if (!isProbe) {
+      torrent._lastRequestedRange = { startPiece, servedEndPiece };
+    }
 
     if (rangeHeader) {
       res.status(206);

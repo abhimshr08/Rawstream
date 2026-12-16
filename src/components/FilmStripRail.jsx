@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Play } from 'lucide-react';
 import { createCylinderEngine, paintPosterCanvas } from '../utils/cylinderRenderer';
 
@@ -98,7 +98,7 @@ export default function FilmStripRail({
   apiBaseUrl = '',
   onSelect,
 }) {
-  const items = Array.isArray(list) ? list.slice(0, 12) : [];
+  const items = useMemo(() => (Array.isArray(list) ? list.slice(0, 12) : []), [list]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [posters, setPosters] = useState(() => readPosterCache());
   const canvasRef = useRef(null);
@@ -267,16 +267,16 @@ export default function FilmStripRail({
       const cssW = rect.width || 1200;
       const isMobile = cssW <= 640;
 
-      // Full-screen hero cylinder: stage grows to 100vh-104px so all 3 curved cards scale up proportionally
+      // Full-screen hero cylinder: wider slotAngle leaves open wing space for < and > arrows
       hitBoxesRef.current = engine.renderFrame({
         width: w,
         height: h,
         radius: isMobile ? 1.10 : 1.18,
-        camZ: isMobile ? 2.68 : 2.70,
+        camZ: isMobile ? 2.68 : 2.74,
         fovDeg: isMobile ? 45 : 33,
-        cardArc: isMobile ? 0.58 : 0.58,
-        cardHeight: isMobile ? 0.72 : 0.70,
-        slotAngle: isMobile ? 0.98 : 0.90,
+        cardArc: isMobile ? 0.58 : 0.55,
+        cardHeight: isMobile ? 0.72 : 0.68,
+        slotAngle: isMobile ? 0.98 : 0.96,
         scrollPos: scrollPosRef.current,
         cards: items,
       });

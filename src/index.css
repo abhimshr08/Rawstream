@@ -3081,28 +3081,28 @@ body.is-fullscreen-active {
   z-index: 1100 !important;
 }
 
-/* Floating Liquid-Glass Top Pill Bar (always crisp & above everything) */
+/* Unified Full-Width Borderless Header (ElevenLabs style — no pill wrapper) */
 .app-header {
   position: sticky !important;
   z-index: 200 !important;
-  top: calc(0.85rem + env(safe-area-inset-top, 0px)) !important;
-  width: min(1320px, calc(100% - 2 * var(--gutter)));
-  margin: 0.85rem auto 0 !important;
-  padding: 0.45rem 0.65rem !important;
-  border-radius: 999px !important;
-  background: rgba(255, 255, 255, 0.76) !important;
-  border: 1px solid rgba(255, 255, 255, 0.94) !important;
-  box-shadow:
-    0 16px 40px -16px rgba(79, 70, 229, 0.16),
-    0 4px 12px -4px rgba(15, 23, 42, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.98) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(185%) !important;
-  backdrop-filter: blur(24px) saturate(185%) !important;
+  top: 0 !important;
+  width: 100% !important;
+  margin: 0 !important;
+  padding: calc(0.95rem + env(safe-area-inset-top, 0px)) clamp(1rem, 3.5vw, 2.75rem) 0.75rem !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
   color: var(--ink) !important;
 }
 
 .header-inner {
-  padding: 0 0.35rem !important;
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 0 !important;
 }
 
 .brand-name,
@@ -4156,11 +4156,11 @@ body.is-fullscreen-active {
 
 /* Balanced Header Logo & Pill Sizing */
 .rs-brand-mark {
-  width: 32px !important;
-  height: 32px !important;
+  width: 34px !important;
+  height: 34px !important;
   flex-shrink: 0;
   border-radius: 10px;
-  box-shadow: 0 6px 14px -4px rgba(79, 70, 229, 0.45);
+  box-shadow: 0 6px 14px -4px rgba(79, 70, 229, 0.40);
 }
 .header-logo {
   display: flex;
@@ -4169,13 +4169,13 @@ body.is-fullscreen-active {
 }
 .header-logo h1 {
   font-family: var(--display);
-  font-size: 1.18rem !important;
+  font-size: 1.32rem !important;
   font-weight: 700 !important;
   letter-spacing: -0.025em;
   margin: 0;
 }
 .app-header {
-  padding: 0.5rem 0.85rem !important;
+  padding: calc(0.95rem + env(safe-area-inset-top, 0px)) clamp(1rem, 3.5vw, 2.75rem) 0.75rem !important;
 }
 
 /* WebGL Full-Viewport 3D Cylinder Carousel (ElevenLabs Music parity) */
@@ -4238,8 +4238,8 @@ body.is-fullscreen-active {
 .cylinder-center-overlay:active {
   transform: translateX(-50%) scale(0.98);
 }
-.cylinder-nav-prev { left: max(1rem, calc(50% - 415px)) !important; }
-.cylinder-nav-next { right: max(1rem, calc(50% - 415px)) !important; }
+.cylinder-nav-prev { left: max(1rem, calc(50% - 410px)) !important; }
+.cylinder-nav-next { right: max(1rem, calc(50% - 410px)) !important; }
 .cylinder-play-circle {
   width: 52px !important;
   height: 52px !important;
