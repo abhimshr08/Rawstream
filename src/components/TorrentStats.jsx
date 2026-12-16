@@ -33,12 +33,28 @@ export default function TorrentStats({ stats, duration = 0 }) {
 
   // ── Buffering analysis ────────────────────────────────────────────────────
   // Needed bitrate = file length / duration (bytes/sec)
-  // If downloadSpeed < needed bitrate, we can't keep up with playback
+  // Estimate contiguous buffered seconds from the start of pieceMap so
+  // scattered mid-file pieces don't masquerade as contiguous opening buffer.
   const neededBitrate = duration > 0 && length > 0 ? length / duration : 0;
-  const bufferedSeconds = neededBitrate > 0 && downloadSpeed > 0
-    ? Math.floor(downloaded / neededBitrate)
+  let contiguousFraction = 0;
+  if (Array.isArray(stats.pieceMap) && stats.pieceMap.length > 0) {
+    const cellWeight = 1 / stats.pieceMap.length;
+    for (const fill of stats.pieceMap) {
+      const f = Number(fill) || 0;
+      if (f >= 0.99) {
+        contiguousFraction += cellWeight;
+      } else {
+        contiguousFraction += f * cellWeight;
+        break;
+      }
+    }
+  }
+  const bufferedSeconds = neededBitrate > 0
+    ? (Array.isArray(stats.pieceMap) && stats.pieceMap.length > 0 && duration > 0
+        ? Math.floor(contiguousFraction * duration)
+        : Math.floor(downloaded / neededBitrate))
     : 0;
-  const isSlow = neededBitrate > 0 && downloadSpeed > 0 && downloadSpeed < neededBitrate;
+  const isSlow = neededBitrate > 0 && downloadSpeed > 0 && downloadSpeed < neededBitrate && bufferedSeconds < 120;
   const neededKBs = neededBitrate > 0 ? (neededBitrate / 1024).toFixed(1) : 0;
   const downloadKBs = downloadSpeed > 0 ? (downloadSpeed / 1024).toFixed(1) : 0;
 
@@ -70,28 +86,32 @@ export default function TorrentStats({ stats, duration = 0 }) {
           fontSize: '0.85rem',
           lineHeight: '1.5'
         }}>
-          <strong>Buffering:</strong> {bufferedSeconds} s ready, downloading at {downloadKBs} KB/s, need about {neededKBs} KB/s
-          <br />
-          <button
-            type="button"
-            style={{
-              marginTop: '0.5rem',
-              padding: '0.4rem 0.8rem',
-              background: '#f59e0b',
-              color: '#000',
-              border: 'none',
-              borderRadius: '4px',
-              cursor: 'pointer',
-              fontSize: '0.8rem',
-              fontWeight: 600
-            }}
-            onClick={() => {
-              // Emit event or call callback to pause until 60s buffered
-              window.dispatchEvent(new CustomEvent('rawstream-buffer-wait', { detail: 60 }));
-            }}
-          >
-            Start when 60 s are buffered
-          </button>
+          <strong>Buffering:</strong> {bufferedSeconds} s contiguous ready, downloading at {downloadKBs} KB/s, need about {neededKBs} KB/s
+          {bufferedSeconds < 60 && (
+            <>
+              <br />
+              <button
+                type="button"
+                style={{
+                  marginTop: '0.5rem',
+                  padding: '0.4rem 0.8rem',
+                  background: '#f59e0b',
+                  color: '#000',
+                  border: 'none',
+                  borderRadius: '4px',
+                  cursor: 'pointer',
+                  fontSize: '0.8rem',
+                  fontWeight: 600
+                }}
+                onClick={() => {
+                  // Emit event or call callback to pause until 60s buffered
+                  window.dispatchEvent(new CustomEvent('rawstream-buffer-wait', { detail: 60 }));
+                }}
+              >
+                Start when 60 s are buffered
+              </button>
+            </>
+          )}
         </div>
       )}
       <div className="stats-grid">

@@ -467,6 +467,18 @@ function cleanOldTorrents() {
   }
 }
 
+function ensureFocusTimer(torrent) {
+  if (!torrent || torrent.destroyed || torrent._focusTimer) return;
+  torrent._focusTimer = setInterval(() => {
+    if (!torrent || torrent.destroyed || (torrent._activeStreamCount || 0) <= 0 || torrent.done) {
+      clearInterval(torrent._focusTimer);
+      if (torrent) torrent._focusTimer = null;
+      return;
+    }
+    focusActiveTorrent(torrent);
+  }, 15000);
+}
+
 function focusActiveTorrent(torrent) {
   if (!torrent || torrent.destroyed) return;
   try {
@@ -3035,11 +3047,16 @@ app.get('/api/torrent/stream', async (req, res) => {
       torrent._activeStreamCount = (torrent._activeStreamCount || 0) + 1;
       streamCountHeld = true;
       focusActiveTorrent(torrent);
+      ensureFocusTimer(torrent);
     }
     const releaseStreamCount = () => {
       if (!streamCountHeld) return;
       streamCountHeld = false;
       torrent._activeStreamCount = Math.max(0, (torrent._activeStreamCount || 1) - 1);
+      if (torrent._activeStreamCount === 0 && torrent._focusTimer) {
+        clearInterval(torrent._focusTimer);
+        torrent._focusTimer = null;
+      }
     };
     res.once('finish', releaseStreamCount);
     res.once('close', releaseStreamCount);
