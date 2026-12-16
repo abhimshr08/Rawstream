@@ -240,7 +240,7 @@ async function getTorrentClient() {
           'dht.aelitis.com:6881'
         ]
       },
-      maxConns: 100,
+      maxConns: 200,
       // WebTorrent defaults to choking seeders, which makes some clients
       // reciprocate by choking us. That stalls mid-file seeks on swarms made
       // almost entirely of seeders (common for older movies).
@@ -432,15 +432,24 @@ function ensureMagnetTrackers(magnet) {
 }
 
 function cleanOldTorrents() {
-  const MAX_TORRENTS = 5;
+  const MAX_TORRENTS = 3;
   if (activeTorrents.size <= MAX_TORRENTS) return;
 
   let oldestKey = null;
   let oldestTime = Infinity;
   for (const [key, value] of activeTorrents.entries()) {
+    if (value.torrent?._activeStreamCount > 0) continue;
     if (value.lastAccessed < oldestTime) {
       oldestTime = value.lastAccessed;
       oldestKey = key;
+    }
+  }
+  if (!oldestKey) {
+    for (const [key, value] of activeTorrents.entries()) {
+      if (value.lastAccessed < oldestTime) {
+        oldestTime = value.lastAccessed;
+        oldestKey = key;
+      }
     }
   }
 
@@ -456,6 +465,25 @@ function cleanOldTorrents() {
       entry.torrent.destroy({ destroyStore: false });
     } catch (e) { /* ignore */ }
   }
+}
+
+function focusActiveTorrent(torrent) {
+  if (!torrent || torrent.destroyed) return;
+  try {
+    for (const entry of activeTorrents.values()) {
+      const other = entry?.torrent;
+      if (!other || other === torrent || other.destroyed) continue;
+      if ((other._activeStreamCount || 0) > 0) continue;
+      if (other.pieces?.length) {
+        try { other.deselect(0, other.pieces.length - 1); } catch (e) {}
+      }
+    }
+    const now = Date.now();
+    if (!torrent.done && (torrent.downloadSpeed || 0) < 50 * 1024 && now - (torrent._lastFocusAnnounceAt || 0) > 20000) {
+      torrent._lastFocusAnnounceAt = now;
+      try { torrent.announce(DEFAULT_TRACKERS); } catch (e) {}
+    }
+  } catch (e) { /* ignore */ }
 }
 
 // ─── Persistent torrent metadata cache ────────────────────────────────────────
@@ -2977,6 +3005,19 @@ app.get('/api/torrent/stream', async (req, res) => {
 
     entry = activeTorrents.get(hash);
     if (entry) entry.lastAccessed = Date.now();
+    let streamCountHeld = false;
+    if (!isProbe) {
+      torrent._activeStreamCount = (torrent._activeStreamCount || 0) + 1;
+      streamCountHeld = true;
+      focusActiveTorrent(torrent);
+    }
+    const releaseStreamCount = () => {
+      if (!streamCountHeld) return;
+      streamCountHeld = false;
+      torrent._activeStreamCount = Math.max(0, (torrent._activeStreamCount || 1) - 1);
+    };
+    res.once('finish', releaseStreamCount);
+    res.once('close', releaseStreamCount);
 
     // We rely on file.createReadStream() below to automatically select and download
     // only the active range of pieces at maximum priority on-demand.
