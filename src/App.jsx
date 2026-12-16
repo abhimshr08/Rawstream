@@ -10,6 +10,7 @@ import Player from './components/Player';
 import HistorySidebar from './components/HistorySidebar';
 import AdminDashboard from './components/AdminDashboard';
 import AuthOverlay from './components/AuthOverlay';
+import BrandMark from './components/BrandMark';
 import LandingPage from './components/LandingPage';
 import ProjectorBeam from './components/ProjectorBeam';
 import FilmStripRail, { cleanMovieTitle } from './components/FilmStripRail';
@@ -1648,18 +1649,7 @@ export default function App() {
       <header className="app-header">
         <div className="header-inner">
           <div className="header-logo">
-            <svg className="logo-icon rs-brand-mark" viewBox="0 0 64 64" aria-hidden="true">
-              <defs>
-                <linearGradient id="rsHeaderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#4F46E5" />
-                  <stop offset="55%" stopColor="#7C3AED" />
-                  <stop offset="100%" stopColor="#EC4899" />
-                </linearGradient>
-              </defs>
-              <rect width="64" height="64" rx="18" fill="url(#rsHeaderGrad)" />
-              <circle cx="32" cy="32" r="21" fill="none" stroke="rgba(255,255,255,0.28)" strokeWidth="2.5" />
-              <path d="M26 21.5c0-1.5 1.7-2.4 3-1.6l16.5 10.5c1.2.8 1.2 2.4 0 3.2L29 44.1c-1.3.8-3-.1-3-1.6z" fill="#FFFFFF" />
-            </svg>
+            <BrandMark className="logo-icon rs-brand-mark" />
             <h1>Raw<span>Stream</span></h1>
             {isOfflineMode && (
               <span className="demo-mode-badge" style={{

@@ -4146,20 +4146,47 @@ body.is-fullscreen-active {
 }
 
 @media (max-width: 640px) {
+  .header-logo .rs-brand-mark {
+    display: block !important;
+    width: 28px !important;
+    height: 28px !important;
+  }
   .header-logo h1 {
-    font-size: 1.02rem !important;
+    font-size: 1.08rem !important;
   }
   .header-actions {
-    gap: 0.2rem !important;
+    gap: 0.45rem !important;
   }
-  .header-add-btn {
-    width: 34px !important;
-    height: 34px !important;
+  .header-actions .header-add-btn {
+    width: 36px !important;
+    height: 36px !important;
+    min-height: 36px !important;
     padding: 0 !important;
     justify-content: center !important;
   }
-  .header-add-btn span {
+  .header-actions .header-add-btn span {
     display: none;
+  }
+  .header-actions .user-profile-badge {
+    height: 36px !important;
+    padding: 0 !important;
+    width: 36px !important;
+    justify-content: center !important;
+  }
+  .header-actions .user-profile-badge .logout-btn {
+    margin-left: 0 !important;
+    padding: 0 !important;
+    border-left: none !important;
+    width: 36px !important;
+    height: 36px !important;
+    justify-content: center !important;
+  }
+  .header-actions .header-btn {
+    height: 36px !important;
+    min-height: 36px !important;
+    width: 36px !important;
+    min-width: 36px !important;
+    padding: 0 !important;
   }
   .cylinder-stage {
     height: 270px;
@@ -4237,25 +4264,145 @@ body.is-fullscreen-active {
   }
 }
 
-/* Balanced Header Logo & Pill Sizing */
+/* Balanced Header Logo, Spacing & Auth Polish */
 .rs-brand-mark {
-  width: 34px !important;
-  height: 34px !important;
+  width: 32px !important;
+  height: 32px !important;
   flex-shrink: 0;
-  border-radius: 10px;
-  box-shadow: 0 6px 14px -4px rgba(79, 70, 229, 0.40);
+  border-radius: 9px;
+  box-shadow: 0 6px 14px -5px rgba(15, 23, 42, 0.34);
+}
+.auth-brand-mark {
+  width: 48px !important;
+  height: 48px !important;
+  margin: 0 auto 1rem !important;
+  display: block;
+  border-radius: 13px;
 }
 .header-logo {
   display: flex;
   align-items: center;
-  gap: 0.65rem !important;
+  gap: 0.7rem !important;
 }
 .header-logo h1 {
-  font-family: var(--display);
-  font-size: 1.32rem !important;
-  font-weight: 700 !important;
-  letter-spacing: -0.025em;
+  font-family: var(--sans) !important;
+  font-size: 1.25rem !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.015em !important;
+  line-height: 1.1;
   margin: 0;
+  color: var(--ink) !important;
+  -webkit-text-fill-color: var(--ink) !important;
+}
+.header-logo h1 span {
+  color: var(--ink) !important;
+  -webkit-text-fill-color: var(--ink) !important;
+}
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem !important;
+}
+.header-actions .header-add-btn {
+  height: 40px !important;
+  min-height: 40px !important;
+  padding: 0 1.05rem !important;
+  font-size: 0.85rem !important;
+  font-weight: 600 !important;
+  gap: 0.4rem;
+}
+.header-actions .header-btn {
+  height: 40px !important;
+  min-height: 40px !important;
+  padding: 0 0.7rem !important;
+  font-size: 0.85rem !important;
+  font-weight: 500 !important;
+}
+.header-actions .user-profile-badge {
+  height: 40px !important;
+  margin: 0 !important;
+  padding: 0 0.25rem 0 0.85rem !important;
+  gap: 0.45rem !important;
+  background: rgba(255, 255, 255, 0.88) !important;
+  border: 1px solid rgba(15, 23, 42, 0.1) !important;
+  box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.08);
+}
+.header-actions .user-profile-badge .logout-btn {
+  height: 32px !important;
+  min-height: 32px !important;
+  margin-left: 0.2rem !important;
+  padding: 0 0.7rem 0 0.65rem !important;
+  background: transparent !important;
+  border: none !important;
+  border-left: 1px solid rgba(15, 23, 42, 0.1) !important;
+  border-radius: 0 !important;
+  color: var(--ink-soft) !important;
+  font-weight: 500;
+}
+.header-actions .user-profile-badge .logout-btn:hover {
+  background: transparent !important;
+  color: var(--ink) !important;
+}
+.auth-header h2 {
+  font-family: var(--sans) !important;
+  font-size: 1.85rem !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.02em !important;
+  line-height: 1.1;
+  margin: 0 0 0.4rem !important;
+  color: var(--ink) !important;
+  -webkit-text-fill-color: var(--ink) !important;
+}
+.auth-header h2 span {
+  color: var(--ink) !important;
+  -webkit-text-fill-color: var(--ink) !important;
+}
+.auth-input-group label {
+  font-size: 0.8rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.01em !important;
+  text-transform: none !important;
+  color: var(--ink-soft) !important;
+}
+.auth-input-wrapper {
+  position: relative;
+  padding: 0 !important;
+  background: #FFFFFF !important;
+  border: 1px solid rgba(15, 23, 42, 0.14) !important;
+  border-radius: 12px !important;
+  overflow: hidden;
+}
+.auth-input-icon {
+  position: absolute;
+  left: 0.9rem;
+  top: 50%;
+  transform: translateY(-50%);
+  margin: 0 !important;
+  pointer-events: none;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  color: var(--faint);
+}
+.auth-input-wrapper input {
+  width: 100%;
+  padding: 0.82rem 0.95rem 0.82rem 2.65rem !important;
+  border-radius: 12px !important;
+  font-size: 0.92rem !important;
+  font-weight: 500;
+  color: var(--ink) !important;
+}
+.auth-input-wrapper input:-webkit-autofill,
+.auth-input-wrapper input:-webkit-autofill:hover,
+.auth-input-wrapper input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px #FFFFFF inset !important;
+  box-shadow: 0 0 0 1000px #FFFFFF inset !important;
+  -webkit-text-fill-color: var(--ink) !important;
+  caret-color: var(--ink);
+  transition: background-color 9999s ease-in-out 0s;
+}
+.auth-submit-btn {
+  font-weight: 600 !important;
 }
 .app-header {
   padding: calc(0.95rem + env(safe-area-inset-top, 0px)) clamp(1rem, 3.5vw, 2.75rem) 0.75rem !important;
@@ -4436,20 +4583,47 @@ body.is-fullscreen-active {
   }
 }
 @media (max-width: 640px) {
+  .header-logo .rs-brand-mark {
+    display: block !important;
+    width: 28px !important;
+    height: 28px !important;
+  }
   .header-logo h1 {
-    font-size: 1.02rem !important;
+    font-size: 1.08rem !important;
   }
   .header-actions {
-    gap: 0.2rem !important;
+    gap: 0.45rem !important;
   }
-  .header-add-btn {
-    width: 34px !important;
-    height: 34px !important;
+  .header-actions .header-add-btn {
+    width: 36px !important;
+    height: 36px !important;
+    min-height: 36px !important;
     padding: 0 !important;
     justify-content: center !important;
   }
-  .header-add-btn span {
+  .header-actions .header-add-btn span {
     display: none;
+  }
+  .header-actions .user-profile-badge {
+    height: 36px !important;
+    padding: 0 !important;
+    width: 36px !important;
+    justify-content: center !important;
+  }
+  .header-actions .user-profile-badge .logout-btn {
+    margin-left: 0 !important;
+    padding: 0 !important;
+    border-left: none !important;
+    width: 36px !important;
+    height: 36px !important;
+    justify-content: center !important;
+  }
+  .header-actions .header-btn {
+    height: 36px !important;
+    min-height: 36px !important;
+    width: 36px !important;
+    min-width: 36px !important;
+    padding: 0 !important;
   }
   .cylinder-stage.cylinder-webgl-stage {
     height: calc(var(--vh, 1vh) * 100 - 92px) !important;
