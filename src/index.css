@@ -4063,9 +4063,15 @@ body.is-fullscreen-active {
 }
 
 @media (max-width: 640px) {
+  .header-logo h1 {
+    font-size: 1.02rem !important;
+  }
+  .header-actions {
+    gap: 0.2rem !important;
+  }
   .header-add-btn {
-    width: 38px !important;
-    height: 38px !important;
+    width: 34px !important;
+    height: 34px !important;
     padding: 0 !important;
     justify-content: center !important;
   }
@@ -4205,6 +4211,8 @@ body.is-fullscreen-active {
   height: clamp(360px, 35vw, 500px) !important;
   border-radius: 28px !important;
   padding: 1.65rem 1.8rem !important;
+  justify-content: flex-end !important;
+  gap: 0.95rem !important;
   transition:
     transform 0.58s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.45s ease !important;
@@ -4331,9 +4339,15 @@ body.is-fullscreen-active {
   }
 }
 @media (max-width: 640px) {
+  .header-logo h1 {
+    font-size: 1.02rem !important;
+  }
+  .header-actions {
+    gap: 0.2rem !important;
+  }
   .header-add-btn {
-    width: 38px !important;
-    height: 38px !important;
+    width: 34px !important;
+    height: 34px !important;
     padding: 0 !important;
     justify-content: center !important;
   }
@@ -4341,12 +4355,16 @@ body.is-fullscreen-active {
     display: none;
   }
   .cylinder-stage {
-    height: 310px !important;
+    height: 360px !important;
+  }
+  .cylinder-wing-band {
+    display: none !important;
   }
   .cylinder-card {
-    width: 244px !important;
-    height: 276px !important;
+    width: 286px !important;
+    height: 310px !important;
+    padding: 1.25rem !important;
   }
-  .cylinder-nav-prev { left: 0.25rem !important; }
-  .cylinder-nav-next { right: 0.25rem !important; }
+  .cylinder-nav-prev { left: 0.35rem !important; }
+  .cylinder-nav-next { right: 0.35rem !important; }
 }

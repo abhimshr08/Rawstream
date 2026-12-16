@@ -34,12 +34,12 @@ function formatResume(seconds) {
 }
 
 const CARD_PALETTES = [
-  'linear-gradient(145deg, #1E1B4B 0%, #4338CA 52%, #0EA5E9 100%)',
-  'linear-gradient(145deg, #4C0519 0%, #9F1239 50%, #F97316 100%)',
-  'linear-gradient(145deg, #064E3B 0%, #0D9488 55%, #38BDF8 100%)',
-  'linear-gradient(145deg, #3B0764 0%, #7E22CE 55%, #EC4899 100%)',
-  'linear-gradient(145deg, #0F172A 0%, #1D4ED8 55%, #818CF8 100%)',
-  'linear-gradient(145deg, #451A03 0%, #B45309 55%, #FBBF24 100%)',
+  'linear-gradient(160deg, #0F172A 0%, #1E293B 100%)', // Obsidian Slate
+  'linear-gradient(160deg, #172554 0%, #1E1B4B 100%)', // Midnight Indigo
+  'linear-gradient(160deg, #18181B 0%, #27272A 100%)', // Studio Charcoal
+  'linear-gradient(160deg, #0F2922 0%, #134E4A 100%)', // Deep Emerald
+  'linear-gradient(160deg, #2E1065 0%, #1E1B4B 100%)', // Deep Plum
+  'linear-gradient(160deg, #292524 0%, #1C1917 100%)', // Warm Espresso
 ];
 
 function getPaletteForTitle(title = '') {
@@ -262,9 +262,7 @@ export default function FilmStripRail({
                   }}
                   onClick={() => handleCardClick(item, idx, offset)}
                 >
-                  <span className="cylinder-sprockets-top" aria-hidden="true" />
                   <span className="cylinder-card-body">
-                    <span className="cylinder-source-pill">{sourceLabel(item.service)}</span>
                     <span className="cylinder-card-title">{displayTitle}</span>
                   </span>
                   <span className="cylinder-card-footer">
@@ -272,15 +270,12 @@ export default function FilmStripRail({
                       <Play size={18} fill="currentColor" />
                     </span>
                     <span className="cylinder-meta-col">
-                      <span className="cylinder-meta-text">
-                        {resumeStr ? `Resume ${resumeStr}` : (formatDate(item.lastWatchedAt || item.createdAt) || 'Ready to play')}
-                      </span>
+                      {resumeStr && <span className="cylinder-meta-text">{`Resume ${resumeStr}`}</span>}
                       <span className="cylinder-progress-track" aria-hidden="true">
                         <span className="cylinder-progress-fill" style={{ width: `${pct}%` }} />
                       </span>
                     </span>
                   </span>
-                  <span className="cylinder-sprockets-bottom" aria-hidden="true" />
                 </button>
               );
             })}
