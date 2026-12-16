@@ -233,11 +233,12 @@ export default function FilmStripRail({
               const displayTitle = cleanMovieTitle(item.title);
               const posterUrl = posters[displayTitle] || '';
 
-              // 3-card ElevenLabs cylindrical geometry: wide gap, 52deg side yaw, full opacity
-              const translateX = offset * 455;
-              const translateZ = absOffset * -150;
-              const rotateY = offset * -52;
-              const scale = offset === 0 ? 1 : 0.88;
+              // Full-bleed ElevenLabs cylindrical geometry: wide 100vw spread, 50deg side yaw
+              const isMobile = typeof window !== 'undefined' && window.innerWidth <= 640;
+              const translateX = offset * (isMobile ? 255 : 540);
+              const translateZ = absOffset * (isMobile ? -110 : -170);
+              const rotateY = offset * -50;
+              const scale = offset === 0 ? 1 : 0.9;
               const opacity = isVisible ? 1 : 0;
 
               const cardBackground = posterUrl

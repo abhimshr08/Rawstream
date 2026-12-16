@@ -4163,19 +4163,26 @@ body.is-fullscreen-active {
   padding: 0.5rem 0.85rem !important;
 }
 
-/* Larger 3D Cylindrical Carousel (ElevenLabs Music style) */
+/* Full-bleed 100vw 3D Cylindrical Carousel (ElevenLabs Music scale) */
+.film-strip-section.is-cylindrical {
+  width: 100vw;
+  margin-left: calc(50% - 50vw);
+  overflow-x: clip;
+}
 .cylinder-stage {
-  height: 430px !important;
-  perspective: 1400px !important;
+  width: 100vw !important;
+  height: 510px !important;
+  perspective: 1600px !important;
+  overflow: visible !important;
 }
 .cylinder-wing-band {
   position: absolute;
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  width: min(740px, 84vw);
-  height: 204px;
-  border-radius: 16px;
+  width: min(920px, 74vw);
+  height: 240px;
+  border-radius: 18px;
   background: rgba(255, 255, 255, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.92);
   -webkit-backdrop-filter: blur(20px) saturate(165%);
@@ -4185,10 +4192,10 @@ body.is-fullscreen-active {
   z-index: 1;
 }
 .cylinder-card {
-  width: clamp(320px, 31vw, 380px) !important;
-  height: 380px !important;
-  border-radius: 24px !important;
-  padding: 1.35rem 1.45rem !important;
+  width: clamp(340px, 32vw, 460px) !important;
+  height: clamp(340px, 32vw, 460px) !important;
+  border-radius: 26px !important;
+  padding: 1.5rem 1.65rem !important;
   transition:
     transform 0.58s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.45s ease !important;
@@ -4200,16 +4207,16 @@ body.is-fullscreen-active {
   opacity: 0.72;
 }
 .cylinder-card-title {
-  font-size: clamp(1.45rem, 2vw, 1.85rem) !important;
+  font-size: clamp(1.65rem, 2.3vw, 2.2rem) !important;
 }
 .cylinder-play-circle {
-  width: 48px !important;
-  height: 48px !important;
+  width: 52px !important;
+  height: 52px !important;
   box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.125), 0 2px 6px rgba(0, 0, 0, 0.12) !important;
 }
 .cylinder-nav-btn {
-  width: 44px !important;
-  height: 44px !important;
+  width: 48px !important;
+  height: 48px !important;
   background: transparent !important;
   border: none !important;
   box-shadow: none !important;
@@ -4219,8 +4226,8 @@ body.is-fullscreen-active {
   background: rgba(15, 23, 42, 0.06) !important;
   transform: translateY(-50%) scale(1.06);
 }
-.cylinder-nav-prev { left: max(0.5rem, calc(50% - 246px)) !important; }
-.cylinder-nav-next { right: max(0.5rem, calc(50% - 246px)) !important; }
+.cylinder-nav-prev { left: max(0.75rem, calc(50% - 315px)) !important; }
+.cylinder-nav-next { right: max(0.75rem, calc(50% - 315px)) !important; }
 
 /* Player Stage Row & Next Movie Button */
 .player-stage-row {
