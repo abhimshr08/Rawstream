@@ -3067,7 +3067,7 @@ body.is-fullscreen-active {
   display: none;
 }
 
-.app-container>*:not(.fluid-backdrop-layer):not(.app-header):not(.auth-overlay):not(.toast-container):not(dialog) {
+.app-container>*:not(.fluid-backdrop-layer):not(.app-header):not(.auth-overlay):not(.toast-container):not(.shortcuts-overlay):not(dialog) {
   position: relative;
   z-index: 1;
 }
@@ -3075,6 +3075,75 @@ body.is-fullscreen-active {
   position: fixed !important;
   inset: 0 !important;
   z-index: 1000 !important;
+}
+.shortcuts-overlay {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 1050 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 1.5rem !important;
+  background: rgba(15, 23, 42, 0.28) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+  backdrop-filter: blur(10px) !important;
+}
+.shortcuts-dialog-modal {
+  width: min(460px, 100%) !important;
+  padding: 1.65rem 1.85rem !important;
+  border-radius: 26px !important;
+  background: rgba(255, 255, 255, 0.88) !important;
+  border: 1px solid rgba(255, 255, 255, 0.96) !important;
+  box-shadow: 0 32px 72px -18px rgba(15, 23, 42, 0.28), inset 0 1px 0 #FFFFFF !important;
+  -webkit-backdrop-filter: blur(26px) saturate(185%) !important;
+  backdrop-filter: blur(26px) saturate(185%) !important;
+  color: var(--ink) !important;
+}
+.shortcuts-dialog-modal h3 {
+  font-family: var(--display) !important;
+  font-size: 1.35rem !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.02em;
+  color: var(--ink) !important;
+}
+.shortcuts-dialog-modal .shortcuts-list {
+  gap: 0 !important;
+}
+.shortcuts-dialog-modal .shortcuts-list>div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.78rem 0 !important;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.07) !important;
+}
+.shortcuts-dialog-modal .shortcuts-list>div:last-child {
+  border-bottom: none !important;
+  padding-bottom: 0.15rem !important;
+}
+.shortcuts-dialog-modal .shortcuts-list span {
+  font-size: 0.92rem !important;
+  font-weight: 500 !important;
+  color: var(--ink) !important;
+}
+.shortcuts-dialog-modal .kbd-key {
+  min-width: 34px;
+  text-align: center;
+  font-family: var(--mono) !important;
+  font-size: 0.78rem !important;
+  font-weight: 600 !important;
+  padding: 0.28rem 0.58rem !important;
+  border-radius: 8px !important;
+  background: #FFFFFF !important;
+  border: 1px solid rgba(15, 23, 42, 0.12) !important;
+  box-shadow: 0 2px 0 rgba(15, 23, 42, 0.08) !important;
+  color: var(--ink) !important;
+}
+.shortcuts-dialog-modal .dialog-close-action {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 999px !important;
+  background: rgba(15, 23, 42, 0.06) !important;
+  color: var(--ink) !important;
 }
 .toast-container {
   position: fixed !important;
