@@ -297,13 +297,8 @@ export default function App() {
   // Toast Stack Notifications
   const [toasts, setToasts] = useState([]);
 
-  // Layout State
-  const [showHistory, setShowHistory] = useState(() => {
-    // Hide sidebar on TV and compact mobile screens by default to maximize stage space
-    if (isTvBrowser) return false;
-    if (typeof window !== 'undefined' && window.innerWidth <= 900) return false;
-    return true;
-  });
+  // Layout State — keep main stage symmetrical by default; History opens from the header button
+  const [showHistory, setShowHistory] = useState(false);
   const [disableFx, setDisableFx] = useState(() => {
     const stored = localStorage.getItem('rawstream_disable_fx');
     if (stored !== null) return stored === 'true';
@@ -1812,6 +1807,9 @@ export default function App() {
             </div>
           </section>
 
+          {/* Streaming flow pipeline above the movie player */}
+          <TorrentStats stats={torrentStats} duration={mediaDuration} isPlaying={isPlayerPlaying} />
+
           {/* Core Player container */}
           <Player
             currentVideo={currentVideo}
@@ -1840,7 +1838,7 @@ export default function App() {
             disableFx={disableFx}
           />
 
-          {/* Torrent Files Explorer Drawer */}
+          {/* Multi-file Torrent Explorer (only shown for multi-video packs) */}
           <TorrentFilesExplorer
             torrentInfo={activeTorrentInfo}
             onPlayFile={selectTorrentFile}
@@ -1848,27 +1846,26 @@ export default function App() {
             apiBaseUrl={apiBaseUrl}
           />
 
-          {/* Torrent downloading status details card */}
-          <TorrentStats stats={torrentStats} duration={mediaDuration} isPlaying={isPlayerPlaying} />
-
-          {/* Film-strip "Continue watching" rail */}
-          <FilmStripRail
-            list={historyList}
-            currentVideoId={currentVideo?.id}
-            isPlayerActive={Boolean(currentVideo)}
-            reduceMotion={disableFx}
-            onSelect={(item) => {
-              const open = () => {
-                handleUrlInputChange(item.originalUrl);
-                loadVideoFromUrl(item.originalUrl, item.title, item);
-              };
-              if (typeof document !== 'undefined' && typeof document.startViewTransition === 'function' && !disableFx) {
-                document.startViewTransition(open);
-              } else {
-                open();
-              }
-            }}
-          />
+          {/* 3D Cylindrical "Continue watching" carousel (hidden while a movie is playing) */}
+          {!currentVideo && (
+            <FilmStripRail
+              list={historyList}
+              currentVideoId={currentVideo?.id}
+              isPlayerActive={false}
+              reduceMotion={disableFx}
+              onSelect={(item) => {
+                const open = () => {
+                  handleUrlInputChange(item.originalUrl);
+                  loadVideoFromUrl(item.originalUrl, item.title, item);
+                };
+                if (typeof document !== 'undefined' && typeof document.startViewTransition === 'function' && !disableFx) {
+                  document.startViewTransition(open);
+                } else {
+                  open();
+                }
+              }}
+            />
+          )}
         </main>
 
         {/* Stream History logs sidebar */}
