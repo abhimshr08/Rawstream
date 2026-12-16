@@ -699,10 +699,14 @@ export default function Player({
       return;
     }
 
-    // On iOS/touch devices, prefer requesting fullscreen on the <video> element
-    // (Chrome/Safari iOS WebKit requires this). On desktop/Android, container works.
-    const isTouch = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
-    const target = isTouch && video ? video : container;
+    // Only iOS WebKit requires requesting fullscreen on the <video> element directly.
+    // On desktop and Android Chrome, fullscreening `container` preserves RawStream's
+    // custom controls, full probed duration, and seek bar.
+    const isIOS = typeof navigator !== 'undefined' && (
+      /iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    );
+    const target = isIOS && video ? video : container;
 
     // User explicitly tapped fullscreen button → try native fullscreen.
     // This works even if auto-immersive is active (landscape rotation).
