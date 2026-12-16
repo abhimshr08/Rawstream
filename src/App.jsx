@@ -308,6 +308,11 @@ export default function App() {
     if (stored !== null) return stored === 'true';
     return isTvBrowser; // Default to true on TV browsers, false on desktop
   });
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.body.classList.toggle('reduce-motion', Boolean(disableFx));
+    }
+  }, [disableFx]);
   const [showAdmin, setShowAdmin] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showDebug, setShowDebug] = useState(false);
@@ -2021,7 +2026,7 @@ export default function App() {
               }}
             />
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-              <label htmlFor="settings-offline-mode" style={{ fontSize: '0.85rem', color: '#1a1a1a', fontWeight: '500', cursor: 'pointer', margin: 0 }}>Offline Demo Mode</label>
+              <label htmlFor="settings-offline-mode" style={{ fontSize: '0.85rem', color: 'var(--ink)', fontWeight: '500', cursor: 'pointer', margin: 0 }}>Offline Demo Mode</label>
               <span style={{ fontSize: '0.7rem', color: 'var(--muted)', lineHeight: '1.3' }}>
                 Use mock browser storage instead of the Express backend database. Helpful for static previews.
               </span>
@@ -2038,10 +2043,10 @@ export default function App() {
                 setDisableFx(checked);
                 if (checked) {
                   localStorage.setItem('rawstream_disable_fx', 'true');
-                  addToast('Visual effects disabled (TV mode active)', 'info');
+                  addToast('Reduced motion enabled', 'info');
                 } else {
                   localStorage.setItem('rawstream_disable_fx', 'false');
-                  addToast('Visual effects enabled', 'info');
+                  addToast('Reduced motion disabled', 'info');
                 }
               }}
               style={{
@@ -2052,14 +2057,14 @@ export default function App() {
               }}
             />
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-              <label htmlFor="settings-disable-fx" style={{ fontSize: '0.85rem', color: '#1a1a1a', fontWeight: '500', cursor: 'pointer', margin: 0 }}>Disable Visual Effects (TV Mode)</label>
+              <label htmlFor="settings-disable-fx" style={{ fontSize: '0.85rem', color: 'var(--ink)', fontWeight: '500', cursor: 'pointer', margin: 0 }}>Reduce motion</label>
               <span style={{ fontSize: '0.7rem', color: 'var(--muted)', lineHeight: '1.3' }}>
-                Disables the ambient cinema glow and canvas waveform animations. Highly recommended for low-RAM devices and TV browsers.
+                Disables the projector beam, dust motes, ambient glow, and view transitions.
               </span>
             </div>
           </div>
 
-          <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '1.25rem', marginTop: '0.5rem' }}>
+          <div style={{ borderTop: '1px solid var(--line)', paddingTop: '1.25rem', marginTop: '0.5rem' }}>
             <h4 className="dialog-danger-label">Danger Zone</h4>
             <button
               onClick={() => {

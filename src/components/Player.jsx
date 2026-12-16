@@ -2981,10 +2981,10 @@ export default function Player({
               <circle cx="12" cy="12" r="10" />
               <polyline points="12 6 12 12 16 14" />
             </svg>
-            <span>Resume playback from <strong>{formatTime(resumeTime)}</strong>?</span>
+            <span>Continue this title?</span>
             <div className="resume-prompt-actions">
-              <button className="resume-btn yes" onClick={() => handleResumePlayback(true)}>Resume</button>
-              <button className="resume-btn no" onClick={() => handleResumePlayback(false)}>Start Over</button>
+              <button className="resume-btn yes" onClick={() => handleResumePlayback(true)}>{`Resume from ${formatTime(resumeTime)}`}</button>
+              <button className="resume-btn no" onClick={() => handleResumePlayback(false)}>Start over</button>
             </div>
           </div>
         </div>
@@ -3070,8 +3070,8 @@ export default function Player({
                 </svg>
                 {googleAuth.loading ? 'Signing in...' : 'Stream with Google Account'}
               </button>
-              <p style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.4)', margin: 0 }}>
-                One-click sign-in · RawStream streams directly · no data stored
+              <p style={{ fontSize: '0.76rem', color: 'var(--ash)', margin: 0 }}>
+                Streams directly through your Google account without storing media.
               </p>
             </div>
           )}

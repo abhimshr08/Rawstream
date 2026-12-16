@@ -1964,6 +1964,7 @@ body.is-fullscreen-active {
   outline: none !important;
   box-shadow: none !important;
 }
+.player-container .torrent-mode-btn.active,
 .torrent-mode-btn.active {
   background: var(--beam) !important;
   color: var(--auditorium) !important;

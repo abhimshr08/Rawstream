@@ -171,9 +171,9 @@ export default function HistorySidebar({
           </ul>
         ) : (
           <div id="history-empty" className="history-empty">
-            <Database size={40} style={{ color: 'var(--text-dimmed)', marginBottom: '1rem' }} />
-            <p>No recently streamed files.</p>
-            <span>Your playback history will appear here.</span>
+            <Database size={36} style={{ color: 'var(--ash)', marginBottom: '0.85rem' }} />
+            <p>No titles yet</p>
+            <span>Paste a link above to start your first screening.</span>
           </div>
         )}
       </div>
