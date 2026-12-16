@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Play } from 'lucide-react';
+import { createCylinderEngine, paintPosterCanvas } from '../utils/cylinderRenderer';
 
 function sourceLabel(service) {
   switch ((service || '').toLowerCase()) {
@@ -34,12 +35,12 @@ function formatResume(seconds) {
 }
 
 const CARD_PALETTES = [
-  'linear-gradient(160deg, #0F172A 0%, #1E293B 100%)', // Obsidian Slate
-  'linear-gradient(160deg, #172554 0%, #1E1B4B 100%)', // Midnight Indigo
-  'linear-gradient(160deg, #18181B 0%, #27272A 100%)', // Studio Charcoal
-  'linear-gradient(160deg, #0F2922 0%, #134E4A 100%)', // Deep Emerald
-  'linear-gradient(160deg, #2E1065 0%, #1E1B4B 100%)', // Deep Plum
-  'linear-gradient(160deg, #292524 0%, #1C1917 100%)', // Warm Espresso
+  ['#0F172A', '#1E293B'],
+  ['#172554', '#1E1B4B'],
+  ['#18181B', '#27272A'],
+  ['#0F2922', '#134E4A'],
+  ['#2E1065', '#1E1B4B'],
+  ['#292524', '#1C1917'],
 ];
 
 function getPaletteForTitle(title = '') {
@@ -57,7 +58,6 @@ export function cleanMovieTitle(raw = '') {
     .replace(/\[[^\]]*\]/g, ' ')
     .trim();
 
-  // Strip everything from release year or common scene/codec tags onward
   const cut = t.search(/\b(19\d{2}|20\d{2}|2160p|1080p|720p|480p|4k|webrip|web-dl|bluray|bdrip|hdrip|brrip|x264|x265|hevc|h264|aac|ddp|dts|10bit|yts|rarbg)\b/i);
   if (cut > 2) {
     t = t.slice(0, cut);
@@ -80,14 +80,14 @@ function writePosterCache(cache) {
   try {
     localStorage.setItem(POSTER_CACHE_KEY, JSON.stringify(cache));
   } catch {
-    // Ignore storage quota errors
+    // Ignore quota errors
   }
 }
 
 /**
- * Large 3D Cylindrical Film-Strip Carousel for "Continue watching".
- * Displays clean movie titles, fetches open-API/in-torrent poster art when available,
- * and unrolls/hides when a movie is clicked and starts playing.
+ * Full-viewport WebGL 3D Cylindrical Carousel matching ElevenLabs Music geometry.
+ * True curved cylinder projection on desktop & mobile with touch swipe, wing arrows,
+ * open-API poster textures, and interactive Play overlay.
  */
 export default function FilmStripRail({
   list = [],
@@ -101,6 +101,17 @@ export default function FilmStripRail({
   const items = Array.isArray(list) ? list.slice(0, 12) : [];
   const [activeIndex, setActiveIndex] = useState(0);
   const [posters, setPosters] = useState(() => readPosterCache());
+  const canvasRef = useRef(null);
+  const engineRef = useRef(null);
+  const hitBoxesRef = useRef([]);
+  const scrollPosRef = useRef(0);
+  const targetIndexRef = useRef(0);
+  const touchStartXRef = useRef(null);
+  const loadedImgsRef = useRef(new Map());
+
+  useEffect(() => {
+    targetIndexRef.current = activeIndex;
+  }, [activeIndex]);
 
   useEffect(() => {
     if (currentVideoId && items.length > 0) {
@@ -115,7 +126,7 @@ export default function FilmStripRail({
     }
   }, [activeIndex, items.length]);
 
-  // Fetch open-API (Wikipedia/Wikimedia) or in-torrent poster images for visible items
+  // Fetch Wikipedia/Wikimedia CORS-enabled poster URLs or in-torrent images
   useEffect(() => {
     if (items.length === 0) return undefined;
     let cancelled = false;
@@ -124,11 +135,10 @@ export default function FilmStripRail({
       const cache = readPosterCache();
       let updated = false;
 
-      for (const item of items.slice(0, 8)) {
+      for (const item of items.slice(0, 12)) {
         const cleanTitle = cleanMovieTitle(item.title);
         if (!cleanTitle || cleanTitle === 'Untitled stream' || /^broken/i.test(cleanTitle)) continue;
 
-        // 1. Prefer an image file inside the active torrent if infoHash matches
         if (activeTorrentInfo?.infoHash && item.originalUrl?.toLowerCase().includes(activeTorrentInfo.infoHash.toLowerCase())) {
           const imgFile = (activeTorrentInfo.files || []).find((f) => /\.(png|jpe?g|webp)$/i.test(f.name || ''));
           if (imgFile) {
@@ -156,10 +166,10 @@ export default function FilmStripRail({
               break;
             }
           }
-          cache[cleanTitle] = foundUrl; // cache empty string too so we don't re-fetch misses
+          cache[cleanTitle] = foundUrl;
           updated = true;
         } catch {
-          // Ignore network errors and keep gradient fallback
+          // Ignore network errors
         }
       }
 
@@ -173,22 +183,184 @@ export default function FilmStripRail({
     return () => { cancelled = true; };
   }, [items.map((i) => i.title).join('|'), activeTorrentInfo?.infoHash]);
 
-  if (items.length === 0) return null;
-
   const isFlat = Boolean(isPlayerActive || reduceMotion);
+
+  // Initialize WebGL cylinder engine & continuous spring render loop
+  useEffect(() => {
+    if (isFlat || items.length === 0) return undefined;
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
+
+    const engine = createCylinderEngine(canvas);
+    if (!engine) return undefined;
+    engineRef.current = engine;
+
+    const offscreen = document.createElement('canvas');
+
+    const uploadCard = (idx, isCenter) => {
+      const item = items[idx];
+      if (!item) return;
+      const title = cleanMovieTitle(item.title);
+      const url = posters[title] || '';
+      const img = url ? loadedImgsRef.current.get(url) : null;
+      paintPosterCanvas(offscreen, {
+        title,
+        img,
+        fallbackColors: getPaletteForTitle(title),
+        isCenter,
+      });
+      engine.uploadTexture(idx, offscreen);
+    };
+
+    // Upload initial textures and kick off async CORS image loads
+    items.forEach((item, idx) => {
+      const title = cleanMovieTitle(item.title);
+      const url = posters[title] || '';
+      uploadCard(idx, idx === targetIndexRef.current);
+
+      if (url && !loadedImgsRef.current.has(url)) {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          loadedImgsRef.current.set(url, img);
+          uploadCard(idx, idx === targetIndexRef.current);
+        };
+        img.src = url;
+      }
+    });
+
+    let rafId = 0;
+    let lastTime = performance.now();
+    const draw = (now) => {
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
+
+      const dt = Math.min(0.08, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.floor(rect.width * dpr));
+      const h = Math.max(1, Math.floor(rect.height * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+
+      // Frame-rate independent circular spring interpolation toward targetIndex
+      const n = items.length;
+      let diff = targetIndexRef.current - scrollPosRef.current;
+      if (n > 1) {
+        const half = n / 2;
+        while (diff > half) diff -= n;
+        while (diff < -half) diff += n;
+      }
+      const alpha = 1 - Math.exp(-11 * dt);
+      scrollPosRef.current += diff * alpha;
+      if (Math.abs(diff) < 0.002) scrollPosRef.current = targetIndexRef.current;
+      if (n > 0) {
+        scrollPosRef.current = ((scrollPosRef.current % n) + n) % n;
+      }
+
+      const cssW = rect.width || 1200;
+      const isMobile = cssW <= 640;
+
+      // Cylinder calibrated for crisp big center card (~500px desktop / ~300px mobile) + curved sides
+      hitBoxesRef.current = engine.renderFrame({
+        width: w,
+        height: h,
+        radius: isMobile ? 1.05 : 1.18,
+        camZ: isMobile ? 2.65 : 2.75,
+        fovDeg: isMobile ? 36 : 31,
+        cardArc: isMobile ? 0.58 : 0.58,
+        cardHeight: isMobile ? 0.64 : 0.70,
+        slotAngle: isMobile ? 0.94 : 0.88,
+        scrollPos: scrollPosRef.current,
+        cards: items,
+      });
+
+      rafId = requestAnimationFrame(draw);
+    };
+
+    const onVis = () => {
+      if (!document.hidden && !rafId) {
+        lastTime = performance.now();
+        rafId = requestAnimationFrame(draw);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVis);
+    rafId = requestAnimationFrame(draw);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVis);
+      engine.destroy();
+      engineRef.current = null;
+    };
+  }, [isFlat, items, posters]);
+
+  // Re-bake textures when activeIndex changes so bottom padding shifts cleanly
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine || isFlat || items.length === 0) return;
+    const offscreen = document.createElement('canvas');
+    items.forEach((item, idx) => {
+      const title = cleanMovieTitle(item.title);
+      const url = posters[title] || '';
+      const img = url ? loadedImgsRef.current.get(url) : null;
+      paintPosterCanvas(offscreen, {
+        title,
+        img,
+        fallbackColors: getPaletteForTitle(title),
+        isCenter: idx === activeIndex,
+      });
+      engine.uploadTexture(idx, offscreen);
+    });
+  }, [activeIndex, isFlat, items, posters]);
+
+  if (items.length === 0) return null;
 
   const stepCarousel = (delta) => {
     setActiveIndex((prev) => (prev + delta + items.length) % items.length);
   };
 
-  const handleCardClick = (item, idx, offset) => {
-    if (!isFlat && offset !== 0) {
-      // Rotate side card smoothly into center first, just like elevenlabs.io/music
-      setActiveIndex(idx);
-      return;
+  const activeItem = items[activeIndex] || items[0];
+  const activePct = activeItem?.duration > 0 && activeItem?.progress > 0
+    ? Math.min(100, Math.max(4, Math.round((activeItem.progress / activeItem.duration) * 100)))
+    : 0;
+  const activeResume = formatResume(activeItem?.progress);
+
+  const handleCanvasClick = (e) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const clickX = (e.clientX - rect.left) / Math.max(1, rect.width);
+
+    const hit = hitBoxesRef.current.find((b) => clickX >= b.minX && clickX <= b.maxX);
+    if (!hit) return;
+
+    if (Math.abs(hit.delta) < 0.25) {
+      onSelect(items[hit.idx]);
+    } else {
+      setActiveIndex(hit.idx);
     }
-    setActiveIndex(idx);
-    onSelect(item);
+  };
+
+  const handleTouchStart = (e) => {
+    touchStartXRef.current = e.touches?.[0]?.clientX ?? null;
+  };
+
+  const handleTouchEnd = (e) => {
+    if (touchStartXRef.current === null || items.length <= 1) return;
+    const endX = e.changedTouches?.[0]?.clientX ?? touchStartXRef.current;
+    const dx = endX - touchStartXRef.current;
+    touchStartXRef.current = null;
+    if (Math.abs(dx) > 40) {
+      stepCarousel(dx < 0 ? 1 : -1);
+    }
   };
 
   return (
@@ -196,119 +368,62 @@ export default function FilmStripRail({
       className={`film-strip-section ${isFlat ? 'is-flat' : 'is-cylindrical'}`}
       aria-label="Continue watching"
     >
-      {/* True cylindrical convex SVG clipPaths so top & bottom edges curve like a wrapped cylinder */}
-      {!isFlat && (
-        <svg width="0" height="0" style={{ position: 'absolute', pointerEvents: 'none' }} aria-hidden="true">
-          <defs>
-            <clipPath id="cyl-clip-center" clipPathUnits="objectBoundingBox">
-              <path d="M 0.06,0.02 Q 0.5,-0.015 0.94,0.02 Q 0.99,0.025 0.995,0.07 L 0.995,0.93 Q 0.99,0.975 0.94,0.98 Q 0.5,1.015 0.06,0.98 Q 0.01,0.975 0.005,0.93 L 0.005,0.07 Q 0.01,0.025 0.06,0.02 Z" />
-            </clipPath>
-            <clipPath id="cyl-clip-left" clipPathUnits="objectBoundingBox">
-              <path d="M 0.08,0.055 Q 0.55,-0.01 0.94,0.01 Q 0.99,0.015 0.995,0.06 L 0.995,0.94 Q 0.99,0.985 0.94,0.99 Q 0.55,1.01 0.08,0.945 Q 0.01,0.935 0.005,0.88 L 0.005,0.12 Q 0.01,0.065 0.08,0.055 Z" />
-            </clipPath>
-            <clipPath id="cyl-clip-right" clipPathUnits="objectBoundingBox">
-              <path d="M 0.06,0.01 Q 0.45,-0.01 0.92,0.055 Q 0.99,0.065 0.995,0.12 L 0.995,0.88 Q 0.99,0.935 0.92,0.945 Q 0.45,1.01 0.06,0.99 Q 0.01,0.985 0.005,0.94 L 0.005,0.06 Q 0.01,0.015 0.06,0.01 Z" />
-            </clipPath>
-          </defs>
-        </svg>
-      )}
-
       {!isFlat ? (
-        <div className="cylinder-stage" role="region" aria-label="Continue watching carousel">
-          {/* Unified frosted off-white wing band behind the center card */}
+        <div
+          className="cylinder-stage cylinder-webgl-stage"
+          role="region"
+          aria-label="Continue watching carousel"
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+        >
+          {/* Unified frosted off-white wing band behind the WebGL cylinder */}
           <div className="cylinder-wing-band" aria-hidden="true" />
 
-          {items.length > 1 && (
+          <canvas
+            ref={canvasRef}
+            className="cylinder-webgl-canvas"
+            onClick={handleCanvasClick}
+          />
+
+          {/* Center interactive Play + progress overlay aligned to bottom of center card */}
+          {activeItem && (
             <button
               type="button"
-              className="cylinder-nav-btn cylinder-nav-prev"
-              aria-label="Previous title"
-              onClick={() => stepCarousel(-1)}
+              className="cylinder-center-overlay"
+              aria-label={`Play ${cleanMovieTitle(activeItem.title)}`}
+              onClick={() => onSelect(activeItem)}
             >
-              <ChevronLeft size={20} />
+              <span className="cylinder-play-circle" aria-hidden="true">
+                <Play size={18} fill="currentColor" />
+              </span>
+              <span className="cylinder-meta-col">
+                {activeResume && <span className="cylinder-meta-text">{`Resume ${activeResume}`}</span>}
+                <span className="cylinder-progress-track" aria-hidden="true">
+                  <span className="cylinder-progress-fill" style={{ width: `${activePct}%` }} />
+                </span>
+              </span>
             </button>
           )}
 
-          <div className="cylinder-viewport" role="list">
-            {items.map((item, idx) => {
-              let offset = idx - activeIndex;
-              const half = Math.floor(items.length / 2);
-              if (offset > half) offset -= items.length;
-              if (offset < -half) offset += items.length;
-
-              const absOffset = Math.abs(offset);
-              const isVisible = absOffset <= 1;
-              const pct = item.duration > 0 && item.progress > 0
-                ? Math.min(100, Math.max(4, Math.round((item.progress / item.duration) * 100)))
-                : 0;
-              const resumeStr = formatResume(item.progress);
-              const isActive = currentVideoId ? item.id === currentVideoId : offset === 0;
-              const displayTitle = cleanMovieTitle(item.title);
-              const posterUrl = posters[displayTitle] || '';
-
-              // ElevenLabs cylindrical geometry: narrower yawed side cards, wide open wing gaps
-              const isMobile = typeof window !== 'undefined' && window.innerWidth <= 640;
-              const translateX = offset * (isMobile ? 245 : 530);
-              const translateZ = absOffset * (isMobile ? -110 : -165);
-              const rotateY = offset * (isMobile ? -48 : -62);
-              const scale = offset === 0 ? 1 : 0.92;
-              const opacity = isVisible ? 1 : 0;
-
-              const clipUrl = offset === 0
-                ? 'url(#cyl-clip-center)'
-                : (offset < 0 ? 'url(#cyl-clip-left)' : 'url(#cyl-clip-right)');
-
-              const cardBackground = posterUrl
-                ? `linear-gradient(180deg, rgba(15, 23, 42, 0.14) 0%, rgba(15, 23, 42, 0.86) 100%), url("${posterUrl}") center/cover no-repeat`
-                : getPaletteForTitle(displayTitle);
-
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="listitem"
-                  aria-hidden={!isVisible}
-                  tabIndex={isVisible ? 0 : -1}
-                  className={`film-frame cylinder-card ${offset === 0 ? 'is-center' : 'is-side'} ${isActive ? 'is-active' : ''}`}
-                  style={{
-                    '--card-bg': cardBackground,
-                    clipPath: clipUrl,
-                    WebkitClipPath: clipUrl,
-                    transform: `translate3d(${translateX}px, 0, ${translateZ}px) rotateY(${rotateY}deg) scale(${scale})`,
-                    opacity,
-                    zIndex: 20 - absOffset,
-                    pointerEvents: isVisible ? 'auto' : 'none',
-                  }}
-                  onClick={() => handleCardClick(item, idx, offset)}
-                >
-                  <span className="cylinder-card-body">
-                    <span className="cylinder-card-title">{displayTitle}</span>
-                  </span>
-                  <span className="cylinder-card-footer">
-                    <span className="cylinder-play-circle" aria-hidden="true">
-                      <Play size={18} fill="currentColor" />
-                    </span>
-                    <span className="cylinder-meta-col">
-                      {resumeStr && <span className="cylinder-meta-text">{`Resume ${resumeStr}`}</span>}
-                      <span className="cylinder-progress-track" aria-hidden="true">
-                        <span className="cylinder-progress-fill" style={{ width: `${pct}%` }} />
-                      </span>
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
           {items.length > 1 && (
-            <button
-              type="button"
-              className="cylinder-nav-btn cylinder-nav-next"
-              aria-label="Next title"
-              onClick={() => stepCarousel(1)}
-            >
-              <ChevronRight size={20} />
-            </button>
+            <>
+              <button
+                type="button"
+                className="cylinder-nav-btn cylinder-nav-prev"
+                aria-label="Previous title"
+                onClick={() => stepCarousel(-1)}
+              >
+                <ChevronLeft size={22} />
+              </button>
+              <button
+                type="button"
+                className="cylinder-nav-btn cylinder-nav-next"
+                aria-label="Next title"
+                onClick={() => stepCarousel(1)}
+              >
+                <ChevronRight size={22} />
+              </button>
+            </>
           )}
         </div>
       ) : (
@@ -327,7 +442,10 @@ export default function FilmStripRail({
                   type="button"
                   role="listitem"
                   className={`film-frame ${isActive ? 'is-active' : ''}`}
-                  onClick={() => handleCardClick(item, idx)}
+                  onClick={() => {
+                    setActiveIndex(idx);
+                    onSelect(item);
+                  }}
                 >
                   <span className="film-frame-title">{cleanMovieTitle(item.title)}</span>
                   <span className="film-frame-meta">

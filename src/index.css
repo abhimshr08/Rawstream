@@ -4178,25 +4178,37 @@ body.is-fullscreen-active {
   padding: 0.5rem 0.85rem !important;
 }
 
-/* Full-bleed 100vw 3D Cylindrical Carousel (ElevenLabs Music scale) */
+/* WebGL Full-Viewport 3D Cylinder Carousel (ElevenLabs Music parity) */
 .film-strip-section.is-cylindrical {
   width: 100vw;
   margin-left: calc(50% - 50vw);
-  overflow-x: clip;
+  margin-top: 0 !important;
+  overflow: hidden;
 }
-.cylinder-stage {
+.cylinder-stage.cylinder-webgl-stage {
+  position: relative;
   width: 100vw !important;
-  height: 600px !important;
-  perspective: 1450px !important;
-  overflow: visible !important;
+  height: clamp(500px, 72vh, 660px) !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.cylinder-webgl-canvas {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: pointer;
+  z-index: 5;
+  touch-action: pan-y;
 }
 .cylinder-wing-band {
   position: absolute;
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  width: min(880px, 76vw);
-  height: 230px;
+  width: min(940px, 80vw);
+  height: clamp(200px, 28vh, 250px);
   border-radius: 18px;
   background: rgba(255, 255, 255, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.92);
@@ -4206,34 +4218,31 @@ body.is-fullscreen-active {
   pointer-events: none;
   z-index: 1;
 }
-.cylinder-card {
-  width: clamp(380px, 36vw, 520px) !important;
-  height: clamp(380px, 36vw, 520px) !important;
-  border-radius: 0 !important;
-  border: none !important;
-  padding: 1.75rem 1.9rem !important;
-  justify-content: flex-end !important;
-  gap: 0.95rem !important;
-  filter: drop-shadow(0 28px 46px rgba(15, 23, 42, 0.28));
-  transition:
-    transform 0.58s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.45s ease !important;
+.cylinder-center-overlay {
+  position: absolute;
+  left: 50%;
+  bottom: clamp(104px, 16vh, 138px);
+  transform: translateX(-50%);
+  width: clamp(250px, 24vw, 360px);
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  background: transparent;
+  border: none;
+  padding: 0.4rem 0.5rem;
+  cursor: pointer;
+  z-index: 25;
+  transition: transform 0.18s ease;
 }
-.cylinder-nav-prev { left: max(0.75rem, calc(50% - 305px)) !important; }
-.cylinder-nav-next { right: max(0.75rem, calc(50% - 305px)) !important; }
-.cylinder-card:active {
-  transform: scale(0.98) !important;
+.cylinder-center-overlay:active {
+  transform: translateX(-50%) scale(0.98);
 }
-.cylinder-card.is-side .cylinder-card-footer {
-  opacity: 0.72;
-}
-.cylinder-card-title {
-  font-size: clamp(1.75rem, 2.5vw, 2.4rem) !important;
-}
+.cylinder-nav-prev { left: max(0.75rem, calc(50% - 345px)) !important; }
+.cylinder-nav-next { right: max(0.75rem, calc(50% - 345px)) !important; }
 .cylinder-play-circle {
-  width: 54px !important;
-  height: 54px !important;
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.125), 0 2px 6px rgba(0, 0, 0, 0.12) !important;
+  width: 52px !important;
+  height: 52px !important;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.24) !important;
 }
 .cylinder-nav-btn {
   width: 48px !important;
@@ -4242,6 +4251,7 @@ body.is-fullscreen-active {
   border: none !important;
   box-shadow: none !important;
   color: var(--ink) !important;
+  z-index: 30;
 }
 .cylinder-nav-btn:hover {
   background: rgba(15, 23, 42, 0.06) !important;
@@ -4358,16 +4368,15 @@ body.is-fullscreen-active {
   .header-add-btn span {
     display: none;
   }
-  .cylinder-stage {
-    height: 360px !important;
+  .cylinder-stage.cylinder-webgl-stage {
+    height: clamp(390px, 60vh, 470px) !important;
+  }
+  .cylinder-center-overlay {
+    width: 246px;
+    bottom: clamp(80px, 11.5vh, 110px);
   }
   .cylinder-wing-band {
     display: none !important;
-  }
-  .cylinder-card {
-    width: 286px !important;
-    height: 310px !important;
-    padding: 1.25rem !important;
   }
   .cylinder-nav-btn {
     background: rgba(255, 255, 255, 0.88) !important;
