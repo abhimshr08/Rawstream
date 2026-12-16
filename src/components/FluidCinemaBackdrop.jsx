@@ -1,12 +1,12 @@
 import React, { useEffect, useRef } from 'react';
 
 /**
- * Full-viewport interactive flowing liquid-light backdrop.
+ * Full-viewport interactive flowing pastel liquid-light backdrop.
  * Smoothly tracks the mouse pointer with spring physics so Liquid Glass
- * surfaces visibly refract shifting amber, velvet, and cool haze behind them.
- * Pauses animation when video plays, tab is hidden, or motion is reduced.
+ * surfaces visibly refract shifting lavender, sky, mint, and peach behind them.
+ * Stays gently alive during playback; pauses only when tab is hidden or motion is reduced.
  */
-export default function FluidCinemaBackdrop({ paused = false, reduceMotion = false }) {
+export default function FluidCinemaBackdrop({ reduceMotion = false }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -17,7 +17,7 @@ export default function FluidCinemaBackdrop({ paused = false, reduceMotion = fal
       typeof window !== 'undefined' &&
       window.matchMedia &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const staticMode = paused || reduceMotion || prefersReduced;
+    const staticMode = reduceMotion || prefersReduced;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return undefined;
@@ -29,12 +29,13 @@ export default function FluidCinemaBackdrop({ paused = false, reduceMotion = fal
     // Pointer spring state (normalized 0..1)
     const pointer = { targetX: 0.52, targetY: 0.34, x: 0.52, y: 0.34, active: false };
 
+    // Airy pastel mesh orbs on a crisp luminous canvas
     const orbs = [
-      { bx: 0.24, by: 0.22, r: 0.44, color: [255, 196, 107], alpha: 0.28, sx: 0.00022, sy: 0.00017, phase: 0.2, follow: 0.28 }, // Projector Beam amber
-      { bx: 0.78, by: 0.28, r: 0.48, color: [152, 29, 62], alpha: 0.34, sx: 0.00019, sy: 0.00021, phase: 1.9, follow: -0.18 },  // Velvet crimson
-      { bx: 0.54, by: 0.72, r: 0.52, color: [92, 133, 230], alpha: 0.26, sx: 0.00016, sy: 0.00014, phase: 3.4, follow: 0.22 },   // Spatial cool haze
-      { bx: 0.16, by: 0.76, r: 0.40, color: [122, 21, 48], alpha: 0.26, sx: 0.00014, sy: 0.00023, phase: 4.8, follow: 0.14 },   // Deep velvet
-      { bx: 0.82, by: 0.82, r: 0.38, color: [185, 204, 245], alpha: 0.16, sx: 0.00021, sy: 0.00015, phase: 2.5, follow: -0.12 }, // Crisp rim haze
+      { bx: 0.18, by: 0.20, r: 0.50, color: [196, 181, 253], alpha: 0.44, sx: 0.00020, sy: 0.00015, phase: 0.2, follow: 0.26 }, // Lavender Mist
+      { bx: 0.80, by: 0.22, r: 0.52, color: [147, 197, 253], alpha: 0.42, sx: 0.00017, sy: 0.00019, phase: 1.9, follow: -0.20 }, // Sky Blue
+      { bx: 0.52, by: 0.78, r: 0.54, color: [167, 243, 208], alpha: 0.38, sx: 0.00015, sy: 0.00014, phase: 3.4, follow: 0.22 }, // Mint Cream
+      { bx: 0.15, by: 0.78, r: 0.46, color: [253, 186, 116], alpha: 0.34, sx: 0.00014, sy: 0.00021, phase: 4.8, follow: 0.16 }, // Warm Peach
+      { bx: 0.84, by: 0.76, r: 0.44, color: [253, 164, 175], alpha: 0.30, sx: 0.00019, sy: 0.00016, phase: 2.5, follow: -0.14 }, // Soft Rose
     ];
 
     const resize = () => {
@@ -51,10 +52,10 @@ export default function FluidCinemaBackdrop({ paused = false, reduceMotion = fal
       pointer.x += (pointer.targetX - pointer.x) * 0.06;
       pointer.y += (pointer.targetY - pointer.y) * 0.06;
 
-      ctx.fillStyle = '#070A17';
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = '#F7F9FF';
       ctx.fillRect(0, 0, width, height);
 
-      ctx.globalCompositeOperation = 'screen';
       const minDim = Math.max(width, height);
 
       for (const orb of orbs) {
@@ -70,7 +71,7 @@ export default function FluidCinemaBackdrop({ paused = false, reduceMotion = fal
         const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
         const [r, g, b] = orb.color;
         grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${orb.alpha})`);
-        grad.addColorStop(0.45, `rgba(${r}, ${g}, ${b}, ${(orb.alpha * 0.42).toFixed(3)})`);
+        grad.addColorStop(0.5, `rgba(${r}, ${g}, ${b}, ${(orb.alpha * 0.45).toFixed(3)})`);
         grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
 
         ctx.fillStyle = grad;
@@ -79,22 +80,20 @@ export default function FluidCinemaBackdrop({ paused = false, reduceMotion = fal
         ctx.fill();
       }
 
-      // Pointer spotlight lens glow
+      // Cursor-following luminous pastel lens highlight
       if (pointer.active && !staticMode) {
         const lx = pointer.x * width;
         const ly = pointer.y * height;
-        const lr = minDim * 0.28;
+        const lr = minDim * 0.30;
         const lens = ctx.createRadialGradient(lx, ly, 0, lx, ly, lr);
-        lens.addColorStop(0, 'rgba(255, 196, 107, 0.14)');
-        lens.addColorStop(0.5, 'rgba(185, 204, 245, 0.06)');
-        lens.addColorStop(1, 'rgba(185, 204, 245, 0)');
+        lens.addColorStop(0, 'rgba(255, 255, 255, 0.55)');
+        lens.addColorStop(0.45, 'rgba(196, 181, 253, 0.22)');
+        lens.addColorStop(1, 'rgba(196, 181, 253, 0)');
         ctx.fillStyle = lens;
         ctx.beginPath();
         ctx.arc(lx, ly, lr, 0, Math.PI * 2);
         ctx.fill();
       }
-
-      ctx.globalCompositeOperation = 'source-over';
     };
 
     resize();
@@ -143,7 +142,7 @@ export default function FluidCinemaBackdrop({ paused = false, reduceMotion = fal
       window.removeEventListener('pointermove', onPointerMove);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [paused, reduceMotion]);
+  }, [reduceMotion]);
 
   return (
     <div className="fluid-backdrop-layer" aria-hidden="true">

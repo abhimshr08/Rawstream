@@ -1,7 +1,19 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import LiveProgressBar from './LiveProgressBar';
 
 export default function TorrentStats({ stats, duration = 0 }) {
+  const speedHistoryRef = useRef([]);
+  const [speedSamples, setSpeedSamples] = useState([]);
+
+  const rawDownloadSpeed = Number(stats?.downloadSpeed ?? stats?.speed ?? 0);
+
+  useEffect(() => {
+    if (!stats) return;
+    const next = [...speedHistoryRef.current, rawDownloadSpeed].slice(-24);
+    speedHistoryRef.current = next;
+    setSpeedSamples(next);
+  }, [rawDownloadSpeed, stats?.progress, stats?.numPeers]);
+
   if (!stats) return null;
 
   const formatBytes = (bytes, decimals = 2) => {
@@ -58,12 +70,46 @@ export default function TorrentStats({ stats, duration = 0 }) {
   const neededKBs = neededBitrate > 0 ? (neededBitrate / 1024).toFixed(1) : 0;
   const downloadKBs = downloadSpeed > 0 ? (downloadSpeed / 1024).toFixed(1) : 0;
 
+  // Visual telemetry calculations (Swarm Donut + Speed Sparkline)
+  const totalSwarm = Math.max(1, numSeeds + numLeechers);
+  const seedRatio = numSeeds / totalSwarm;
+  const donutRadius = 22;
+  const donutCirc = 2 * Math.PI * donutRadius;
+  const seedDash = (seedRatio * donutCirc).toFixed(2);
+
+  const samples = speedSamples.length > 1 ? speedSamples : [0, downloadSpeed];
+  const maxSample = Math.max(neededBitrate * 1.25, ...samples, 1024);
+  const sparkPoints = samples
+    .map((val, idx) => {
+      const x = (idx / Math.max(1, samples.length - 1)) * 160;
+      const y = 42 - Math.min(1, Math.max(0, val / maxSample)) * 36;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+  const sparkArea = `0,44 ${sparkPoints} 160,44`;
+  const thresholdY = neededBitrate > 0
+    ? (42 - Math.min(1, Math.max(0, neededBitrate / maxSample)) * 36).toFixed(1)
+    : null;
+
   return (
-    <div id="torrent-stats-card" className="torrent-stats-card glass-panel" style={{ marginTop: '1.25rem' }}>
-      <div className="stats-header">
-        <span className="status-indicator live"></span>
-        <h4>Torrent Streaming Active</h4>
+    <div id="torrent-stats-card" className="torrent-stats-card stats-card glass-panel" style={{ marginTop: '1.25rem' }}>
+      <div className="stats-header telemetry-header">
+        <div className="telemetry-title-group">
+          <span className="status-indicator live"></span>
+          <div className="telemetry-heading-stack">
+            <h4>Torrent Streaming Active</h4>
+            <span id="torrent-name" className="telemetry-filename truncate" title={stats.name || 'Torrent file'}>
+              {stats.name || 'Awaiting file metadata...'}
+            </span>
+          </div>
+        </div>
+        {bufferedSeconds > 0 && (
+          <span className="telemetry-ready-pill">
+            {bufferedSeconds}s ready
+          </span>
+        )}
       </div>
+
       <LiveProgressBar
         progress={stats.progress ?? 0}
         label="Cache"
@@ -75,14 +121,15 @@ export default function TorrentStats({ stats, duration = 0 }) {
         piecesDownloaded={stats.piecesDownloaded}
         pieceCount={stats.pieceCount}
       />
+
       {isSlow && (
         <div className="buffering-warning" style={{
           marginTop: '0.75rem',
           padding: '0.75rem 1rem',
-          background: 'rgba(245, 158, 11, 0.15)',
-          border: '1px solid rgba(245, 158, 11, 0.3)',
-          borderRadius: '6px',
-          color: '#f59e0b',
+          background: 'rgba(245, 158, 11, 0.14)',
+          border: '1px solid rgba(245, 158, 11, 0.35)',
+          borderRadius: '14px',
+          color: '#B45309',
           fontSize: '0.85rem',
           lineHeight: '1.5'
         }}>
@@ -94,17 +141,16 @@ export default function TorrentStats({ stats, duration = 0 }) {
                 type="button"
                 style={{
                   marginTop: '0.5rem',
-                  padding: '0.4rem 0.8rem',
-                  background: '#f59e0b',
-                  color: '#000',
+                  padding: '0.4rem 0.85rem',
+                  background: '#F59E0B',
+                  color: '#fff',
                   border: 'none',
-                  borderRadius: '4px',
+                  borderRadius: '999px',
                   cursor: 'pointer',
                   fontSize: '0.8rem',
                   fontWeight: 600
                 }}
                 onClick={() => {
-                  // Emit event or call callback to pause until 60s buffered
                   window.dispatchEvent(new CustomEvent('rawstream-buffer-wait', { detail: 60 }));
                 }}
               >
@@ -114,60 +160,84 @@ export default function TorrentStats({ stats, duration = 0 }) {
           )}
         </div>
       )}
-      <div className="stats-grid">
-        <div className="stat-item">
-          <span className="stat-label">File Name</span>
-          <span id="torrent-name" className="stat-value truncate" title={stats.name || 'Torrent file'}>
-            {stats.name || 'Awaiting file metadata...'}
-          </span>
+
+      <div className="telemetry-visual-grid">
+        {/* 1. Live Speed Sparkline */}
+        <div className="telemetry-tile">
+          <div className="telemetry-tile-top">
+            <span className="stat-label">Throughput</span>
+            <span id="torrent-speed" className="stat-value">
+              {formatBytes(downloadSpeed)}/s · {downloadSpeedMbps} Mbps
+            </span>
+          </div>
+          <svg viewBox="0 0 160 46" className="telemetry-sparkline" aria-hidden="true">
+            <defs>
+              <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#6366F1" stopOpacity="0.34" />
+                <stop offset="100%" stopColor="#6366F1" stopOpacity="0.02" />
+              </linearGradient>
+            </defs>
+            {thresholdY && (
+              <line
+                x1="0" y1={thresholdY} x2="160" y2={thresholdY}
+                stroke="#F59E0B" strokeWidth="1" strokeDasharray="3 3" opacity="0.75"
+              />
+            )}
+            <polygon points={sparkArea} fill="url(#sparkFill)" />
+            <polyline
+              fill="none"
+              stroke="#4F46E5"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={sparkPoints}
+            />
+          </svg>
+          <div className="telemetry-tile-sub">
+            <span>Upload: <strong id="torrent-upload-speed">{formatBytes(uploadSpeed)}/s · {uploadSpeedMbps} Mbps</strong></span>
+          </div>
         </div>
-        <div className="stat-item">
-          <span className="stat-label">Download Speed</span>
-          <span id="torrent-speed" className="stat-value">
-            {formatBytes(downloadSpeed)}/s · {downloadSpeedMbps} Mbps
-          </span>
+
+        {/* 2. Swarm Health Donut */}
+        <div className="telemetry-tile telemetry-swarm-tile">
+          <div className="telemetry-donut-wrap">
+            <svg viewBox="0 0 56 56" className="telemetry-donut" aria-hidden="true">
+              <circle cx="28" cy="28" r={donutRadius} fill="none" stroke="rgba(99, 102, 241, 0.16)" strokeWidth="5.5" />
+              <circle
+                cx="28" cy="28" r={donutRadius}
+                fill="none"
+                stroke="#10B981"
+                strokeWidth="5.5"
+                strokeLinecap="round"
+                strokeDasharray={`${seedDash} ${donutCirc.toFixed(2)}`}
+                transform="rotate(-90 28 28)"
+              />
+            </svg>
+            <div className="telemetry-donut-center">
+              <strong id="torrent-peers">{numPeers} peers</strong>
+            </div>
+          </div>
+          <div className="telemetry-swarm-meta">
+            <span className="stat-label">Swarm Health</span>
+            <div className="telemetry-chip-row">
+              <span className="telemetry-chip seed">Seeders <strong id="torrent-seeds">{numSeeds}</strong></span>
+              <span className="telemetry-chip leech">Leechers <strong id="torrent-leechers">{numLeechers}</strong></span>
+            </div>
+          </div>
         </div>
-        <div className="stat-item">
-          <span className="stat-label">Upload Speed</span>
-          <span id="torrent-upload-speed" className="stat-value">
-            {formatBytes(uploadSpeed)}/s · {uploadSpeedMbps} Mbps
-          </span>
-        </div>
-        <div className="stat-item">
-          <span className="stat-label">Active Peers</span>
-          <span id="torrent-peers" className="stat-value">
-            {numPeers} peers
-          </span>
-        </div>
-        <div className="stat-item">
-          <span className="stat-label">Seeders</span>
-          <span id="torrent-seeds" className="stat-value">
-            {numSeeds}
-          </span>
-        </div>
-        <div className="stat-item">
-          <span className="stat-label">Leechers</span>
-          <span id="torrent-leechers" className="stat-value">
-            {numLeechers}
-          </span>
-        </div>
-        <div className="stat-item">
-          <span className="stat-label">Cache</span>
-          <span id="torrent-progress" className="stat-value">
-            {progressPercent}%
-          </span>
-        </div>
-        <div className="stat-item">
-          <span className="stat-label">Downloaded</span>
-          <span id="torrent-downloaded" className="stat-value">
+
+        {/* 3. Cache & Contribution */}
+        <div className="telemetry-tile">
+          <div className="telemetry-tile-top">
+            <span className="stat-label">Cache</span>
+            <span id="torrent-progress" className="stat-value">{progressPercent}%</span>
+          </div>
+          <div className="telemetry-cache-val" id="torrent-downloaded">
             {formatBytes(downloaded)} / {formatBytes(length)}
-          </span>
-        </div>
-        <div className="stat-item">
-          <span className="stat-label">You</span>
-          <span id="torrent-you" className="stat-value">
-            {formatBytes(downloaded)} ↓ · {formatBytes(uploaded)} ↑ · {youProgress}%
-          </span>
+          </div>
+          <div className="telemetry-tile-sub">
+            <span>You: <strong id="torrent-you">{formatBytes(downloaded)} ↓ · {formatBytes(uploaded)} ↑ · {youProgress}%</strong></span>
+          </div>
         </div>
       </div>
     </div>

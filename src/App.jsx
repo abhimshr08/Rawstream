@@ -1592,7 +1592,7 @@ export default function App() {
         }
       }
     }}>
-      <FluidCinemaBackdrop paused={isPlayerPlaying} reduceMotion={disableFx} />
+      <FluidCinemaBackdrop reduceMotion={disableFx} />
 
       {/* Dynamic Toast Container */}
       <div className="toast-container">

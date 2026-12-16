@@ -79,7 +79,7 @@ export default function ProjectorBeam({ paused = false, reduceMotion = false }) 
         if (visibility <= 0.02) continue;
 
         const twinkle = 0.65 + 0.35 * Math.sin(m.phase);
-        ctx.fillStyle = `rgba(255, 196, 107, ${(m.alpha * visibility * twinkle).toFixed(3)})`;
+        ctx.fillStyle = `rgba(99, 102, 241, ${(m.alpha * visibility * twinkle * 0.55).toFixed(3)})`;
         ctx.beginPath();
         ctx.arc(px, py, m.r, 0, Math.PI * 2);
         ctx.fill();
@@ -112,7 +112,6 @@ export default function ProjectorBeam({ paused = false, reduceMotion = false }) 
       className={`projector-beam-layer ${paused ? 'is-paused' : ''} ${reduceMotion ? 'is-reduced' : ''}`}
       aria-hidden="true"
     >
-      <div className="projector-cone" />
       <canvas ref={canvasRef} className="projector-dust-canvas" />
     </div>
   );
