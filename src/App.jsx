@@ -3,7 +3,7 @@ import './index.css';
 import {
   Folder, User, LogOut, HelpCircle, HardDrive,
   Trash2, X, Plus, Clipboard, FileText, AlertCircle,
-  CheckCircle2, Info, Play, Settings, History as HistoryIcon
+  CheckCircle2, Info, Play, Settings, ChevronRight
 } from 'lucide-react';
 
 import Player from './components/Player';
@@ -12,7 +12,7 @@ import AdminDashboard from './components/AdminDashboard';
 import AuthOverlay from './components/AuthOverlay';
 import LandingPage from './components/LandingPage';
 import ProjectorBeam from './components/ProjectorBeam';
-import FilmStripRail from './components/FilmStripRail';
+import FilmStripRail, { cleanMovieTitle } from './components/FilmStripRail';
 import FluidCinemaBackdrop from './components/FluidCinemaBackdrop';
 import DebugPanel from './components/DebugPanel';
 import TorrentStats from './components/TorrentStats';
@@ -1605,9 +1605,17 @@ export default function App() {
       <header className="app-header">
         <div className="header-inner">
           <div className="header-logo">
-            <svg className="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-              <polygon points="10 11 16 14 10 17 10 11"></polygon>
+            <svg className="logo-icon rs-brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+              <defs>
+                <linearGradient id="rsHeaderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#4F46E5" />
+                  <stop offset="55%" stopColor="#7C3AED" />
+                  <stop offset="100%" stopColor="#EC4899" />
+                </linearGradient>
+              </defs>
+              <rect width="64" height="64" rx="18" fill="url(#rsHeaderGrad)" />
+              <circle cx="32" cy="32" r="21" fill="none" stroke="rgba(255,255,255,0.28)" strokeWidth="2.5" />
+              <path d="M26 21.5c0-1.5 1.7-2.4 3-1.6l16.5 10.5c1.2.8 1.2 2.4 0 3.2L29 44.1c-1.3.8-3-.1-3-1.6z" fill="#FFFFFF" />
             </svg>
             <h1>Raw<span>Stream</span></h1>
             {isOfflineMode && (
@@ -1679,10 +1687,6 @@ export default function App() {
                 <span>Debug</span>
               </button>
             )}
-            <button className="header-btn" aria-label="Toggle stream history" title="Toggle Stream History" onClick={() => setShowHistory(!showHistory)}>
-              <HistoryIcon size={16} />
-              <span>History</span>
-            </button>
             <button className="header-btn help-header-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" onClick={() => setShowShortcuts(true)}>
               <HelpCircle size={16} />
               <span>Shortcuts</span>
@@ -1810,33 +1814,55 @@ export default function App() {
           {/* Streaming flow pipeline above the movie player */}
           <TorrentStats stats={torrentStats} duration={mediaDuration} isPlaying={isPlayerPlaying} />
 
-          {/* Core Player container */}
-          <Player
-            currentVideo={currentVideo}
-            session={session}
-            mediaDuration={mediaDuration}
-            setMediaDuration={setMediaDuration}
-            needsTranscode={needsTranscode}
-            vcodec={vcodec}
-            acodec={acodec}
-            selectedQuality={selectedQuality}
-            setSelectedQuality={setSelectedQuality}
-            historyList={historyList}
-            authenticatedFetch={authenticatedFetch}
-            addToast={addToast}
-            logDebug={logDebug}
-            playerLoading={playerLoading}
-            playerLoaderMessage={playerLoaderMessage}
-            onRecoverTorrent={loadTorrent}
-            googleAuth={googleAuth}
-            onSyncProgress={updateHistoryProgress}
-            onTorrentStats={setTorrentStats}
-            torrentInfo={activeTorrentInfo}
-            torrentStats={torrentStats}
-            onPlayingChange={setIsPlayerPlaying}
-            apiBaseUrl={apiBaseUrl}
-            disableFx={disableFx}
-          />
+          {/* Core Player container + Next Movie button */}
+          <div className="player-stage-row">
+            <Player
+              currentVideo={currentVideo}
+              session={session}
+              mediaDuration={mediaDuration}
+              setMediaDuration={setMediaDuration}
+              needsTranscode={needsTranscode}
+              vcodec={vcodec}
+              acodec={acodec}
+              selectedQuality={selectedQuality}
+              setSelectedQuality={setSelectedQuality}
+              historyList={historyList}
+              authenticatedFetch={authenticatedFetch}
+              addToast={addToast}
+              logDebug={logDebug}
+              playerLoading={playerLoading}
+              playerLoaderMessage={playerLoaderMessage}
+              onRecoverTorrent={loadTorrent}
+              googleAuth={googleAuth}
+              onSyncProgress={updateHistoryProgress}
+              onTorrentStats={setTorrentStats}
+              torrentInfo={activeTorrentInfo}
+              torrentStats={torrentStats}
+              onPlayingChange={setIsPlayerPlaying}
+              apiBaseUrl={apiBaseUrl}
+              disableFx={disableFx}
+            />
+            {currentVideo && historyList.length > 1 && (() => {
+              const curIdx = historyList.findIndex((it) => it.id === currentVideo.id || it.originalUrl === currentVideo.originalUrl);
+              const nextItem = historyList[(curIdx >= 0 ? curIdx + 1 : 0) % historyList.length];
+              if (!nextItem) return null;
+              const nextTitle = cleanMovieTitle(nextItem.title);
+              return (
+                <button
+                  type="button"
+                  className="player-next-btn"
+                  title={`Next: ${nextTitle}`}
+                  aria-label={`Play next movie: ${nextTitle}`}
+                  onClick={() => {
+                    handleUrlInputChange(nextItem.originalUrl);
+                    loadVideoFromUrl(nextItem.originalUrl, nextItem.title, nextItem);
+                  }}
+                >
+                  <ChevronRight size={22} />
+                </button>
+              );
+            })()}
+          </div>
 
           {/* Multi-file Torrent Explorer (only shown for multi-video packs) */}
           <TorrentFilesExplorer
@@ -1853,6 +1879,8 @@ export default function App() {
               currentVideoId={currentVideo?.id}
               isPlayerActive={false}
               reduceMotion={disableFx}
+              activeTorrentInfo={activeTorrentInfo}
+              apiBaseUrl={apiBaseUrl}
               onSelect={(item) => {
                 const open = () => {
                   handleUrlInputChange(item.originalUrl);
@@ -1867,22 +1895,6 @@ export default function App() {
             />
           )}
         </main>
-
-        {/* Stream History logs sidebar */}
-        <HistorySidebar
-          show={showHistory}
-          list={historyList}
-          currentVideo={currentVideo}
-          onLoadStream={(item) => {
-            handleUrlInputChange(item.originalUrl);
-            loadVideoFromUrl(item.originalUrl, item.title, item);
-          }}
-          onRename={editHistoryItemTitle}
-          onDelete={deleteHistoryItem}
-          onClearAll={clearAllHistory}
-          isOfflineMode={isOfflineMode || !!session.token?.startsWith('mock-token-')}
-          storageMode={storageMode}
-        />
       </div>
       )}
 

@@ -4129,3 +4129,104 @@ body.is-fullscreen-active {
     border-radius: 22px !important;
   }
 }
+
+/* Balanced Header Logo & Pill Sizing */
+.rs-brand-mark {
+  width: 32px !important;
+  height: 32px !important;
+  flex-shrink: 0;
+  border-radius: 10px;
+  box-shadow: 0 6px 14px -4px rgba(79, 70, 229, 0.45);
+}
+.header-logo {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem !important;
+}
+.header-logo h1 {
+  font-family: var(--display);
+  font-size: 1.18rem !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.025em;
+  margin: 0;
+}
+.app-header {
+  padding: 0.5rem 0.85rem !important;
+}
+
+/* Larger 3D Cylindrical Carousel */
+.cylinder-stage {
+  height: 410px !important;
+}
+.cylinder-wing {
+  width: min(460px, 46vw) !important;
+  height: 205px !important;
+}
+.cylinder-card {
+  width: clamp(280px, 30vw, 344px) !important;
+  height: 356px !important;
+}
+.cylinder-card-title {
+  font-size: clamp(1.32rem, 1.8vw, 1.68rem) !important;
+}
+.cylinder-nav-prev { left: max(0.5rem, calc(50% - 255px)) !important; }
+.cylinder-nav-next { right: max(0.5rem, calc(50% - 255px)) !important; }
+
+/* Player Stage Row & Next Movie Button */
+.player-stage-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.player-stage-row .player-container {
+  flex: 1;
+  min-width: 0;
+}
+.player-next-btn {
+  position: absolute;
+  right: -58px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 46px;
+  height: 76px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 14px 32px -12px rgba(79, 70, 229, 0.25);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  transition: transform 0.2s ease, background 0.2s ease;
+  z-index: 25;
+}
+.player-next-btn:hover {
+  background: #FFFFFF;
+  transform: translateY(-50%) scale(1.06);
+  color: var(--velvet);
+}
+@media (max-width: 1160px) {
+  .player-next-btn {
+    right: 12px;
+    width: 44px;
+    height: 44px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.26);
+    color: #FFFFFF;
+  }
+}
+@media (max-width: 640px) {
+  .cylinder-stage {
+    height: 310px !important;
+  }
+  .cylinder-card {
+    width: 244px !important;
+    height: 276px !important;
+  }
+  .cylinder-nav-prev { left: 0.25rem !important; }
+  .cylinder-nav-next { right: 0.25rem !important; }
+}
