@@ -103,6 +103,22 @@ export function paintPosterCanvas(canvas, { title, img, fallbackColors, isCenter
     const dw = iw * scale;
     const dh = ih * scale;
     ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
+  } else {
+    // Subtle cinema film-frame emblem so posterless titles still feel cohesive
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(size / 2, size * 0.42, 118, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(size / 2 - 34, size * 0.42 - 44);
+    ctx.lineTo(size / 2 + 54, size * 0.42);
+    ctx.lineTo(size / 2 - 34, size * 0.42 + 44);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.fill();
+    ctx.restore();
   }
 
   const scrim = ctx.createLinearGradient(0, size * 0.44, 0, size);

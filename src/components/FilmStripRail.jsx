@@ -1,6 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Play } from 'lucide-react';
 import { createCylinderEngine, paintPosterCanvas } from '../utils/cylinderRenderer';
+import {
+  cleanMovieTitle,
+  readPosterCache,
+  writePosterCache,
+  invalidatePosterCacheEntry,
+  resolvePosterForItem,
+  auditPosterCoverage,
+} from '../utils/posterResolver';
+
+export { cleanMovieTitle };
 
 function sourceLabel(service) {
   switch ((service || '').toLowerCase()) {
@@ -51,39 +61,6 @@ function getPaletteForTitle(title = '') {
   return CARD_PALETTES[Math.abs(hash) % CARD_PALETTES.length];
 }
 
-export function cleanMovieTitle(raw = '') {
-  let t = raw
-    .replace(/\.(mp4|mkv|avi|mov|webm|m4v|ts)$/i, '')
-    .replace(/[._]+/g, ' ')
-    .replace(/\[[^\]]*\]/g, ' ')
-    .trim();
-
-  const cut = t.search(/\b(19\d{2}|20\d{2}|2160p|1080p|720p|480p|4k|webrip|web-dl|bluray|bdrip|hdrip|brrip|x264|x265|hevc|h264|aac|ddp|dts|10bit|yts|rarbg)\b/i);
-  if (cut > 2) {
-    t = t.slice(0, cut);
-  }
-  t = t.replace(/[-–—\s]+$/g, '').trim();
-  return t || raw.replace(/\.(mp4|mkv|avi|mov|webm)$/i, '').replace(/[._]+/g, ' ').trim() || 'Untitled stream';
-}
-
-const POSTER_CACHE_KEY = 'rawstream_poster_cache_v1';
-
-function readPosterCache() {
-  try {
-    return JSON.parse(localStorage.getItem(POSTER_CACHE_KEY) || '{}');
-  } catch {
-    return {};
-  }
-}
-
-function writePosterCache(cache) {
-  try {
-    localStorage.setItem(POSTER_CACHE_KEY, JSON.stringify(cache));
-  } catch {
-    // Ignore quota errors
-  }
-}
-
 /**
  * Full-viewport WebGL 3D Cylindrical Carousel matching ElevenLabs Music geometry.
  * True curved cylinder projection on desktop & mobile with touch swipe, wing arrows,
@@ -110,6 +87,8 @@ export default function FilmStripRail({
   const targetIndexRef = useRef(0);
   const touchStartXRef = useRef(null);
   const loadedImgsRef = useRef(new Map());
+  const failedUrlsRef = useRef(new Set());
+  const [, setLoadedTick] = useState(0);
 
   useEffect(() => {
     targetIndexRef.current = activeIndex;
@@ -128,66 +107,69 @@ export default function FilmStripRail({
     }
   }, [activeIndex, items.length]);
 
-  // Fetch Wikipedia/Wikimedia CORS-enabled poster URLs or in-torrent images
+  // Expose live missing-poster diagnostic check on window & audit automatically whenever items/posters update
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    window.__RAWSTREAM_CHECK_POSTERS__ = () =>
+      auditPosterCoverage(items, posters, loadedImgsRef.current);
+    const report = auditPosterCoverage(items, posters, loadedImgsRef.current);
+    if (report.missingCount > 0) {
+      console.info(
+        `[RawStream Posters] Checking ${report.missingCount}/${report.total} missing title poster(s):`,
+        report.missingTitles
+      );
+    }
+    return () => {
+      delete window.__RAWSTREAM_CHECK_POSTERS__;
+    };
+  }, [items, posters]);
+
+  // Automatically check every title missing a poster and resolve via torrent files, Wikipedia, iTunes & TVMaze in parallel
   useEffect(() => {
     if (items.length === 0) return undefined;
     let cancelled = false;
 
-    const loadPosters = async () => {
+    const loadMissingPosters = async () => {
       const cache = readPosterCache();
-      let updated = false;
-
-      for (const item of items.slice(0, 12)) {
+      const missingItems = items.slice(0, 12).filter((item) => {
         const cleanTitle = cleanMovieTitle(item.title);
-        if (!cleanTitle || cleanTitle === 'Untitled stream' || /^broken/i.test(cleanTitle)) continue;
-
-        if (activeTorrentInfo?.infoHash && item.originalUrl?.toLowerCase().includes(activeTorrentInfo.infoHash.toLowerCase())) {
-          const imgFile = (activeTorrentInfo.files || []).find((f) => /\.(png|jpe?g|webp)$/i.test(f.name || ''));
-          if (imgFile) {
-            const torrentImg = `${apiBaseUrl}/api/torrent/stream?infoHash=${encodeURIComponent(activeTorrentInfo.infoHash)}&fileIndex=${imgFile.index}`;
-            if (cache[cleanTitle] !== torrentImg) {
-              cache[cleanTitle] = torrentImg;
-              updated = true;
-            }
-            continue;
-          }
+        if (!cleanTitle || cleanTitle === 'Untitled stream' || /^broken/i.test(cleanTitle)) {
+          return false;
         }
+        const existingUrl = cache[cleanTitle];
+        return !existingUrl || failedUrlsRef.current.has(existingUrl);
+      });
 
-        if (cache[cleanTitle] !== undefined) continue;
+      if (missingItems.length === 0) return;
 
-        try {
-          const candidates = [`${cleanTitle} (film)`, cleanTitle];
-          let foundUrl = '';
-          for (const query of candidates) {
-            const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(query)}`);
-            if (!res.ok) continue;
-            const data = await res.json();
-            const thumb = data?.originalimage?.source || data?.thumbnail?.source || '';
-            if (thumb) {
-              foundUrl = thumb;
-              break;
-            }
+      await Promise.allSettled(
+        missingItems.map(async (item) => {
+          const result = await resolvePosterForItem(item, {
+            activeTorrentInfo,
+            apiBaseUrl,
+          });
+          if (cancelled || !result.cleanTitle || !result.url || failedUrlsRef.current.has(result.url)) {
+            return;
           }
-          cache[cleanTitle] = foundUrl;
-          updated = true;
-        } catch {
-          // Ignore network errors
-        }
-      }
-
-      if (updated && !cancelled) {
-        writePosterCache(cache);
-        setPosters({ ...cache });
-      }
+          const latestCache = readPosterCache();
+          if (latestCache[result.cleanTitle] !== result.url) {
+            latestCache[result.cleanTitle] = result.url;
+            writePosterCache(latestCache);
+            setPosters((prev) => ({ ...prev, [result.cleanTitle]: result.url }));
+          }
+        })
+      );
     };
 
-    loadPosters();
-    return () => { cancelled = true; };
-  }, [items.map((i) => i.title).join('|'), activeTorrentInfo?.infoHash]);
+    loadMissingPosters();
+    return () => {
+      cancelled = true;
+    };
+  }, [items.map((i) => i.title).join('|'), activeTorrentInfo?.infoHash, apiBaseUrl]);
 
   const isFlat = Boolean(isPlayerActive || reduceMotion);
 
-  // Initialize WebGL cylinder engine & continuous spring render loop
+  // Initialize WebGL cylinder engine & continuous spring render loop (only rebuild on layout/list change)
   useEffect(() => {
     if (isFlat || items.length === 0) return undefined;
     const canvas = canvasRef.current;
@@ -215,22 +197,7 @@ export default function FilmStripRail({
       engine.uploadTexture(idx, offscreen);
     };
 
-    // Upload initial textures and kick off async CORS image loads
-    items.forEach((item, idx) => {
-      const title = cleanMovieTitle(item.title);
-      const url = posters[title] || '';
-      uploadCard(idx, idx === targetIndexRef.current);
-
-      if (url && !loadedImgsRef.current.has(url)) {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => {
-          loadedImgsRef.current.set(url, img);
-          if (alive) uploadCard(idx, idx === targetIndexRef.current);
-        };
-        img.src = url;
-      }
-    });
+    items.forEach((_, idx) => uploadCard(idx, idx === targetIndexRef.current));
 
     // Re-bake poster titles once Instrument Sans finishes downloading so WebGL matches DOM
     document.fonts?.ready?.then(() => {
@@ -332,15 +299,19 @@ export default function FilmStripRail({
       engine.destroy();
       engineRef.current = null;
     };
-  }, [isFlat, items, posters]);
+  }, [isFlat, items]);
 
-  // Re-bake textures when activeIndex changes so bottom padding shifts cleanly
+  // Load newly discovered poster URLs and re-bake textures cleanly without destroying WebGL
   useEffect(() => {
     const engine = engineRef.current;
-    if (!engine || isFlat || items.length === 0) return;
+    if (!engine || isFlat || items.length === 0) return undefined;
     let alive = true;
     const offscreen = document.createElement('canvas');
-    items.forEach((item, idx) => {
+
+    const bakeCard = (idx) => {
+      const item = items[idx];
+      const activeEngine = engineRef.current;
+      if (!item || !activeEngine) return;
       const title = cleanMovieTitle(item.title);
       const url = posters[title] || '';
       const img = url ? loadedImgsRef.current.get(url) : null;
@@ -348,10 +319,45 @@ export default function FilmStripRail({
         title,
         img,
         fallbackColors: getPaletteForTitle(title),
-        isCenter: idx === activeIndex,
+        isCenter: idx === targetIndexRef.current,
       });
-      engine.uploadTexture(idx, offscreen);
+      activeEngine.uploadTexture(idx, offscreen);
+    };
+
+    items.forEach((item, idx) => {
+      const title = cleanMovieTitle(item.title);
+      const url = posters[title] || '';
+      bakeCard(idx);
+
+      if (url && !loadedImgsRef.current.has(url) && !failedUrlsRef.current.has(url)) {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          loadedImgsRef.current.set(url, img);
+          if (!alive) return;
+          bakeCard(idx);
+          setLoadedTick((n) => n + 1);
+        };
+        img.onerror = () => {
+          failedUrlsRef.current.add(url);
+          invalidatePosterCacheEntry(title);
+          console.warn(`[RawStream Posters] Image failed to load for "${title}": ${url}`);
+          if (alive) {
+            setPosters((prev) => {
+              if (!prev[title]) return prev;
+              const next = { ...prev };
+              delete next[title];
+              return next;
+            });
+          }
+        };
+        img.src = url;
+      }
     });
+
+    return () => {
+      alive = false;
+    };
   }, [activeIndex, isFlat, items, posters]);
 
   if (items.length === 0) return null;
