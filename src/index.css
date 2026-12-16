@@ -4163,23 +4163,64 @@ body.is-fullscreen-active {
   padding: 0.5rem 0.85rem !important;
 }
 
-/* Larger 3D Cylindrical Carousel */
+/* Larger 3D Cylindrical Carousel (ElevenLabs Music style) */
 .cylinder-stage {
-  height: 410px !important;
+  height: 430px !important;
+  perspective: 1400px !important;
 }
-.cylinder-wing {
-  width: min(460px, 46vw) !important;
-  height: 205px !important;
+.cylinder-wing-band {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(740px, 84vw);
+  height: 204px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  backdrop-filter: blur(20px) saturate(165%);
+  box-shadow: 0 20px 44px -22px rgba(79, 70, 229, 0.14);
+  pointer-events: none;
+  z-index: 1;
 }
 .cylinder-card {
-  width: clamp(280px, 30vw, 344px) !important;
-  height: 356px !important;
+  width: clamp(320px, 31vw, 380px) !important;
+  height: 380px !important;
+  border-radius: 24px !important;
+  padding: 1.35rem 1.45rem !important;
+  transition:
+    transform 0.58s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.45s ease !important;
+}
+.cylinder-card:active {
+  transform: scale(0.98) !important;
+}
+.cylinder-card.is-side .cylinder-card-footer {
+  opacity: 0.72;
 }
 .cylinder-card-title {
-  font-size: clamp(1.32rem, 1.8vw, 1.68rem) !important;
+  font-size: clamp(1.45rem, 2vw, 1.85rem) !important;
 }
-.cylinder-nav-prev { left: max(0.5rem, calc(50% - 255px)) !important; }
-.cylinder-nav-next { right: max(0.5rem, calc(50% - 255px)) !important; }
+.cylinder-play-circle {
+  width: 48px !important;
+  height: 48px !important;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.125), 0 2px 6px rgba(0, 0, 0, 0.12) !important;
+}
+.cylinder-nav-btn {
+  width: 44px !important;
+  height: 44px !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  color: var(--ink) !important;
+}
+.cylinder-nav-btn:hover {
+  background: rgba(15, 23, 42, 0.06) !important;
+  transform: translateY(-50%) scale(1.06);
+}
+.cylinder-nav-prev { left: max(0.5rem, calc(50% - 246px)) !important; }
+.cylinder-nav-next { right: max(0.5rem, calc(50% - 246px)) !important; }
 
 /* Player Stage Row & Next Movie Button */
 .player-stage-row {

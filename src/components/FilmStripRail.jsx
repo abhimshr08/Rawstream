@@ -181,7 +181,12 @@ export default function FilmStripRail({
     setActiveIndex((prev) => (prev + delta + items.length) % items.length);
   };
 
-  const handleCardClick = (item, idx) => {
+  const handleCardClick = (item, idx, offset) => {
+    if (!isFlat && offset !== 0) {
+      // Rotate side card smoothly into center first, just like elevenlabs.io/music
+      setActiveIndex(idx);
+      return;
+    }
     setActiveIndex(idx);
     onSelect(item);
   };
@@ -197,17 +202,19 @@ export default function FilmStripRail({
 
       {!isFlat ? (
         <div className="cylinder-stage" role="region" aria-label="Continue watching carousel">
-          <div className="cylinder-wing cylinder-wing-left" aria-hidden="true" />
-          <div className="cylinder-wing cylinder-wing-right" aria-hidden="true" />
+          {/* Unified frosted off-white wing band behind the center card */}
+          <div className="cylinder-wing-band" aria-hidden="true" />
 
-          <button
-            type="button"
-            className="cylinder-nav-btn cylinder-nav-prev"
-            aria-label="Previous title"
-            onClick={() => stepCarousel(-1)}
-          >
-            <ChevronLeft size={22} />
-          </button>
+          {items.length > 1 && (
+            <button
+              type="button"
+              className="cylinder-nav-btn cylinder-nav-prev"
+              aria-label="Previous title"
+              onClick={() => stepCarousel(-1)}
+            >
+              <ChevronLeft size={20} />
+            </button>
+          )}
 
           <div className="cylinder-viewport" role="list">
             {items.map((item, idx) => {
@@ -217,7 +224,7 @@ export default function FilmStripRail({
               if (offset < -half) offset += items.length;
 
               const absOffset = Math.abs(offset);
-              const isVisible = absOffset <= 2;
+              const isVisible = absOffset <= 1;
               const pct = item.duration > 0 && item.progress > 0
                 ? Math.min(100, Math.max(4, Math.round((item.progress / item.duration) * 100)))
                 : 0;
@@ -226,14 +233,15 @@ export default function FilmStripRail({
               const displayTitle = cleanMovieTitle(item.title);
               const posterUrl = posters[displayTitle] || '';
 
-              const translateX = offset * 300;
-              const translateZ = absOffset * -155;
-              const rotateY = offset * -26;
-              const scale = offset === 0 ? 1 : Math.max(0.76, 1 - absOffset * 0.11);
-              const opacity = !isVisible ? 0 : offset === 0 ? 1 : Math.max(0.58, 1 - absOffset * 0.20);
+              // 3-card ElevenLabs cylindrical geometry: wide gap, 52deg side yaw, full opacity
+              const translateX = offset * 455;
+              const translateZ = absOffset * -150;
+              const rotateY = offset * -52;
+              const scale = offset === 0 ? 1 : 0.88;
+              const opacity = isVisible ? 1 : 0;
 
               const cardBackground = posterUrl
-                ? `linear-gradient(180deg, rgba(15, 23, 42, 0.18) 0%, rgba(15, 23, 42, 0.86) 100%), url("${posterUrl}") center/cover no-repeat`
+                ? `linear-gradient(180deg, rgba(15, 23, 42, 0.14) 0%, rgba(15, 23, 42, 0.86) 100%), url("${posterUrl}") center/cover no-repeat`
                 : getPaletteForTitle(displayTitle);
 
               return (
@@ -243,7 +251,7 @@ export default function FilmStripRail({
                   role="listitem"
                   aria-hidden={!isVisible}
                   tabIndex={isVisible ? 0 : -1}
-                  className={`film-frame cylinder-card ${offset === 0 ? 'is-center' : ''} ${isActive ? 'is-active' : ''}`}
+                  className={`film-frame cylinder-card ${offset === 0 ? 'is-center' : 'is-side'} ${isActive ? 'is-active' : ''}`}
                   style={{
                     '--card-bg': cardBackground,
                     transform: `translate3d(${translateX}px, 0, ${translateZ}px) rotateY(${rotateY}deg) scale(${scale})`,
@@ -251,7 +259,7 @@ export default function FilmStripRail({
                     zIndex: 20 - absOffset,
                     pointerEvents: isVisible ? 'auto' : 'none',
                   }}
-                  onClick={() => handleCardClick(item, idx)}
+                  onClick={() => handleCardClick(item, idx, offset)}
                 >
                   <span className="cylinder-sprockets-top" aria-hidden="true" />
                   <span className="cylinder-card-body">
@@ -260,7 +268,7 @@ export default function FilmStripRail({
                   </span>
                   <span className="cylinder-card-footer">
                     <span className="cylinder-play-circle" aria-hidden="true">
-                      <Play size={16} fill="currentColor" />
+                      <Play size={18} fill="currentColor" />
                     </span>
                     <span className="cylinder-meta-col">
                       <span className="cylinder-meta-text">
@@ -277,14 +285,16 @@ export default function FilmStripRail({
             })}
           </div>
 
-          <button
-            type="button"
-            className="cylinder-nav-btn cylinder-nav-next"
-            aria-label="Next title"
-            onClick={() => stepCarousel(1)}
-          >
-            <ChevronRight size={22} />
-          </button>
+          {items.length > 1 && (
+            <button
+              type="button"
+              className="cylinder-nav-btn cylinder-nav-next"
+              aria-label="Next title"
+              onClick={() => stepCarousel(1)}
+            >
+              <ChevronRight size={20} />
+            </button>
+          )}
         </div>
       ) : (
         <div className="film-strip-track is-unrolled" role="list">
