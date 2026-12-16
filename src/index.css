@@ -2091,3 +2091,202 @@ body.is-fullscreen-active {
   color: var(--ink);
   text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
 }
+
+
+/* ---------- 2026 Spatial Cinema & iOS-26 Liquid Glass Overhaul ---------- */
+.fluid-backdrop-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: #070A17;
+}
+.fluid-backdrop-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.fluid-grain-overlay {
+  position: absolute;
+  inset: 0;
+  opacity: 0.045;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.7) 0.5px, transparent 0.5px);
+  background-size: 3px 3px;
+}
+
+.app-container > *:not(.fluid-backdrop-layer) {
+  position: relative;
+  z-index: 1;
+}
+
+/* Floating Liquid-Glass Top Pill Bar */
+.app-header {
+  position: sticky !important;
+  top: calc(0.85rem + env(safe-area-inset-top, 0px)) !important;
+  width: min(1320px, calc(100% - 2 * var(--gutter)));
+  margin: 0.85rem auto 0 !important;
+  padding: 0.45rem 0.65rem !important;
+  border-radius: 999px !important;
+  background: rgba(16, 22, 48, 0.42) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  box-shadow:
+    0 20px 50px -18px rgba(2, 4, 14, 0.75),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(185, 204, 245, 0.1) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(190%) !important;
+  backdrop-filter: blur(28px) saturate(190%) !important;
+}
+.header-inner {
+  padding: 0 0.35rem !important;
+}
+
+/* Open Borderless Spatial Hero & Ticket Window (no heavy rectangular outer box) */
+.input-card.ticket-window,
+.landing-hero {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: clamp(1.75rem, 4vw, 3.25rem) 0 clamp(1.25rem, 2.5vw, 2rem) !important;
+  border-radius: 0 !important;
+}
+.landing-hero {
+  padding: clamp(2.5rem, 6vw, 4.75rem) 0 clamp(2rem, 4vw, 3.25rem) !important;
+}
+.input-card.ticket-window h2 {
+  font-family: var(--display);
+  font-size: clamp(2.2rem, 4.4vw, 3.5rem);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.04;
+  margin-bottom: 0.6rem;
+}
+.input-card.ticket-window .subtitle {
+  font-size: clamp(0.98rem, 1.3vw, 1.12rem);
+  color: var(--ink-soft);
+  margin-bottom: 1.6rem;
+}
+.input-card.ticket-window.drag-over {
+  background: rgba(255, 196, 107, 0.08) !important;
+  border: 1px dashed var(--beam) !important;
+  border-radius: 24px !important;
+  padding: clamp(1.75rem, 4vw, 3rem) 1.5rem !important;
+}
+
+/* Liquid-Glass Command Input Pill */
+.ticket-stub-box {
+  background: rgba(18, 25, 54, 0.48) !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  border-radius: 18px !important;
+  padding: 0.4rem 0.45rem 0.4rem 1.1rem !important;
+  box-shadow:
+    0 18px 44px -18px rgba(2, 4, 14, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26) !important;
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  backdrop-filter: blur(26px) saturate(185%);
+}
+.ticket-stub-btn {
+  border-radius: 12px !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+
+/* Spatial Floating Glass Cards (landing items, film frames, sidebar, modals) */
+.sequence-item,
+.source-item,
+.history-sidebar,
+.glass-dialog,
+.auth-card {
+  position: relative;
+  background: rgba(16, 22, 48, 0.44) !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  box-shadow:
+    0 24px 56px -20px rgba(2, 4, 14, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 rgba(185, 204, 245, 0.08) !important;
+  -webkit-backdrop-filter: blur(26px) saturate(185%) !important;
+  backdrop-filter: blur(26px) saturate(185%) !important;
+}
+.sequence-item,
+.source-item {
+  border-radius: 22px !important;
+  transition: transform 0.28s var(--ease-flow), border-color 0.25s ease;
+}
+@media (hover: hover) {
+  .sequence-item:hover,
+  .source-item:hover {
+    transform: translateY(-2px);
+    border-color: rgba(255, 255, 255, 0.3) !important;
+  }
+}
+
+.history-sidebar {
+  border-radius: 24px !important;
+  margin-top: 1.5rem !important;
+}
+
+/* Film Strip: translucent optical glass frames over the flowing backdrop */
+.film-strip-track {
+  background: rgba(10, 14, 32, 0.48) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  border-radius: 16px !important;
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+  box-shadow: 0 20px 50px -22px rgba(2, 4, 14, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+.film-frame {
+  background: rgba(22, 30, 64, 0.56) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  border-radius: 10px !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+/* Keep UI cleanly visible during playback instead of hiding everything on hover */
+.app-container.lights-down .app-header,
+.app-container.lights-down .history-sidebar {
+  opacity: 0.92 !important;
+}
+.app-container.lights-down .ticket-window,
+.app-container.lights-down .film-strip-section {
+  opacity: 0.82 !important;
+}
+.app-container.lights-down .ticket-window:hover,
+.app-container.lights-down .film-strip-section:hover {
+  opacity: 1 !important;
+}
+
+@media (max-width: 640px) {
+  .app-header {
+    width: calc(100% - 1rem);
+    top: calc(0.45rem + env(safe-area-inset-top, 0px)) !important;
+    margin: 0.45rem auto 0 !important;
+    padding: 0.3rem 0.45rem !important;
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .app-header,
+  .ticket-stub-box,
+  .sequence-item,
+  .source-item,
+  .history-sidebar,
+  .glass-dialog,
+  .auth-card,
+  .film-strip-track {
+    background: rgba(12, 16, 34, 0.94) !important;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .app-header,
+  .ticket-stub-box,
+  .sequence-item,
+  .source-item,
+  .history-sidebar,
+  .glass-dialog,
+  .auth-card,
+  .film-strip-track {
+    background: rgba(12, 16, 34, 0.95) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}

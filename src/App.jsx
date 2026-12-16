@@ -13,6 +13,7 @@ import AuthOverlay from './components/AuthOverlay';
 import LandingPage from './components/LandingPage';
 import ProjectorBeam from './components/ProjectorBeam';
 import FilmStripRail from './components/FilmStripRail';
+import FluidCinemaBackdrop from './components/FluidCinemaBackdrop';
 import DebugPanel from './components/DebugPanel';
 import TorrentStats from './components/TorrentStats';
 import TorrentFilesExplorer from './components/TorrentFilesExplorer';
@@ -1591,6 +1592,8 @@ export default function App() {
         }
       }
     }}>
+      <FluidCinemaBackdrop paused={isPlayerPlaying} reduceMotion={disableFx} />
+
       {/* Dynamic Toast Container */}
       <div className="toast-container">
         {toasts.map(t => (
