@@ -4063,6 +4063,15 @@ body.is-fullscreen-active {
 }
 
 @media (max-width: 640px) {
+  .header-add-btn {
+    width: 38px !important;
+    height: 38px !important;
+    padding: 0 !important;
+    justify-content: center !important;
+  }
+  .header-add-btn span {
+    display: none;
+  }
   .cylinder-stage {
     height: 270px;
   }
@@ -4171,8 +4180,8 @@ body.is-fullscreen-active {
 }
 .cylinder-stage {
   width: 100vw !important;
-  height: 510px !important;
-  perspective: 1600px !important;
+  height: 550px !important;
+  perspective: 1700px !important;
   overflow: visible !important;
 }
 .cylinder-wing-band {
@@ -4180,8 +4189,8 @@ body.is-fullscreen-active {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  width: min(920px, 74vw);
-  height: 240px;
+  width: min(1000px, 78vw);
+  height: 260px;
   border-radius: 18px;
   background: rgba(255, 255, 255, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.92);
@@ -4192,10 +4201,10 @@ body.is-fullscreen-active {
   z-index: 1;
 }
 .cylinder-card {
-  width: clamp(340px, 32vw, 460px) !important;
-  height: clamp(340px, 32vw, 460px) !important;
-  border-radius: 26px !important;
-  padding: 1.5rem 1.65rem !important;
+  width: clamp(360px, 35vw, 500px) !important;
+  height: clamp(360px, 35vw, 500px) !important;
+  border-radius: 28px !important;
+  padding: 1.65rem 1.8rem !important;
   transition:
     transform 0.58s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.45s ease !important;
@@ -4207,11 +4216,11 @@ body.is-fullscreen-active {
   opacity: 0.72;
 }
 .cylinder-card-title {
-  font-size: clamp(1.65rem, 2.3vw, 2.2rem) !important;
+  font-size: clamp(1.75rem, 2.5vw, 2.4rem) !important;
 }
 .cylinder-play-circle {
-  width: 52px !important;
-  height: 52px !important;
+  width: 54px !important;
+  height: 54px !important;
   box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.125), 0 2px 6px rgba(0, 0, 0, 0.12) !important;
 }
 .cylinder-nav-btn {
@@ -4226,8 +4235,53 @@ body.is-fullscreen-active {
   background: rgba(15, 23, 42, 0.06) !important;
   transform: translateY(-50%) scale(1.06);
 }
-.cylinder-nav-prev { left: max(0.75rem, calc(50% - 315px)) !important; }
-.cylinder-nav-next { right: max(0.75rem, calc(50% - 315px)) !important; }
+.cylinder-nav-prev { left: max(0.75rem, calc(50% - 340px)) !important; }
+.cylinder-nav-next { right: max(0.75rem, calc(50% - 340px)) !important; }
+
+/* Header + Add link button & Modal */
+.header-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.42rem 0.9rem !important;
+  border-radius: 999px !important;
+  font-size: 0.84rem !important;
+  font-weight: 600 !important;
+  white-space: nowrap;
+}
+.add-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(15, 23, 42, 0.28);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+.input-card.ticket-window.is-modal-card {
+  width: min(680px, 100%);
+  box-shadow: 0 32px 72px -20px rgba(15, 23, 42, 0.28) !important;
+}
+.add-card-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.add-card-header-row .close-dialog-btn {
+  background: rgba(15, 23, 42, 0.06);
+  border: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: var(--ink);
+  cursor: pointer;
+}
 
 /* Player Stage Row & Next Movie Button */
 .player-stage-row {
@@ -4277,6 +4331,15 @@ body.is-fullscreen-active {
   }
 }
 @media (max-width: 640px) {
+  .header-add-btn {
+    width: 38px !important;
+    height: 38px !important;
+    padding: 0 !important;
+    justify-content: center !important;
+  }
+  .header-add-btn span {
+    display: none;
+  }
   .cylinder-stage {
     height: 310px !important;
   }

@@ -297,8 +297,9 @@ export default function App() {
   // Toast Stack Notifications
   const [toasts, setToasts] = useState([]);
 
-  // Layout State — keep main stage symmetrical by default; History opens from the header button
+  // Layout State — keep main stage symmetrical by default; Add-a-title opens from header CTA
   const [showHistory, setShowHistory] = useState(false);
+  const [showAddModal, setShowAddModal] = useState(false);
   const [disableFx, setDisableFx] = useState(() => {
     const stored = localStorage.getItem('rawstream_disable_fx');
     if (stored !== null) return stored === 'true';
@@ -1656,6 +1657,17 @@ export default function App() {
             )}
           </div>
           <div className="header-actions">
+            {(session.token || isOfflineMode) && (
+              <button
+                type="button"
+                id="open-add-link-btn"
+                className="cinema-primary-btn header-add-btn"
+                onClick={() => setShowAddModal(true)}
+              >
+                <Plus size={15} />
+                <span>Add link</span>
+              </button>
+            )}
             {!session.token && !isOfflineMode && (
               <button
                 type="button"
@@ -1762,54 +1774,81 @@ export default function App() {
       ) : (
       <div className={`main-layout ${showHistory ? '' : 'sidebar-collapsed'}`}>
         <main className="player-panel">
-          {/* Ticket-window card inside the projector beam */}
-          <section className={`input-card ticket-window glass-panel ${dragOver ? 'drag-over' : ''}`}>
-            <ProjectorBeam paused={Boolean(currentVideo)} reduceMotion={disableFx} />
-            <h2>Add a title</h2>
-            <p className="subtitle">Paste a magnet, Drive or OneDrive link, or drop a .torrent file.</p>
-
-            <form onSubmit={handleFormSubmit} className="media-parser-form-container">
-              <div className="url-box-wrapper ticket-stub-box">
-                <input
-                  id="url-input"
-                  type="text"
-                  value={streamUrlInput}
-                  onChange={(e) => handleUrlInputChange(e.target.value)}
-                  placeholder="Paste a magnet, Drive or OneDrive link, or drop a .torrent file"
-                  required
-                  autoComplete="off"
-                  aria-label="Video or Torrent Link"
-                />
-                <button type="button" className="clip-paste-action ticket-stub-btn" title="Paste from clipboard" onClick={pasteFromClipboard}>
-                  <Clipboard size={14} />
-                  <span className="btn-text">Paste</span>
-                </button>
-              </div>
-              <div className="controls-box-row">
-                <button id="stream-btn" type="submit" className="load-media-action cinema-primary-btn">
-                  <Play size={16} fill="currentColor" />
-                  Play
-                </button>
-                <button type="button" className="reset-fields-action" onClick={clearInput}>Clear</button>
-              </div>
-            </form>
-
-            <div className="form-metadata-row">
-              {detectedService !== 'unknown' && (
-                <div className="detection-badge">
-                  <span className="badge-dot"></span>
-                  <span>{
-                    detectedService === 'google' ? 'Google Drive' :
-                      detectedService === 'onedrive' ? 'OneDrive' :
-                        detectedService === 'torrent' ? 'BitTorrent magnet' : detectedService === 'direct' ? 'Direct video' : 'Local file'
-                  }</span>
+          {/* Show Add a title inline only when user has no history yet, or inside the + Add link modal */}
+          {(showAddModal || (!currentVideo && historyList.length === 0) || dragOver) && (
+            <div
+              className={showAddModal ? 'add-modal-backdrop' : 'add-inline-wrap'}
+              onClick={(e) => {
+                if (showAddModal && e.target === e.currentTarget) setShowAddModal(false);
+              }}
+            >
+              <section className={`input-card ticket-window glass-panel ${dragOver ? 'drag-over' : ''} ${showAddModal ? 'is-modal-card' : ''}`}>
+                <div className="add-card-header-row">
+                  <h2>Add a title</h2>
+                  {showAddModal && (
+                    <button
+                      type="button"
+                      className="close-dialog-btn"
+                      aria-label="Close Add a title"
+                      onClick={() => setShowAddModal(false)}
+                    >
+                      <X size={18} />
+                    </button>
+                  )}
                 </div>
-              )}
-              <div className="drag-drop-hint">
-                <span>Drop a <strong>.torrent</strong> or <strong>video file</strong> anywhere</span>
-              </div>
+                <p className="subtitle">Paste a magnet, Drive or OneDrive link, or drop a .torrent file.</p>
+
+                <form
+                  onSubmit={(e) => {
+                    handleFormSubmit(e);
+                    setShowAddModal(false);
+                  }}
+                  className="media-parser-form-container"
+                >
+                  <div className="url-box-wrapper ticket-stub-box">
+                    <input
+                      id="url-input"
+                      type="text"
+                      value={streamUrlInput}
+                      onChange={(e) => handleUrlInputChange(e.target.value)}
+                      placeholder="Paste a magnet, Drive or OneDrive link, or drop a .torrent file"
+                      required
+                      autoFocus={showAddModal}
+                      autoComplete="off"
+                      aria-label="Video or Torrent Link"
+                    />
+                    <button type="button" className="clip-paste-action ticket-stub-btn" title="Paste from clipboard" onClick={pasteFromClipboard}>
+                      <Clipboard size={14} />
+                      <span className="btn-text">Paste</span>
+                    </button>
+                  </div>
+                  <div className="controls-box-row">
+                    <button id="stream-btn" type="submit" className="load-media-action cinema-primary-btn">
+                      <Play size={16} fill="currentColor" />
+                      Play
+                    </button>
+                    <button type="button" className="reset-fields-action" onClick={clearInput}>Clear</button>
+                  </div>
+                </form>
+
+                <div className="form-metadata-row">
+                  {detectedService !== 'unknown' && (
+                    <div className="detection-badge">
+                      <span className="badge-dot"></span>
+                      <span>{
+                        detectedService === 'google' ? 'Google Drive' :
+                          detectedService === 'onedrive' ? 'OneDrive' :
+                            detectedService === 'torrent' ? 'BitTorrent magnet' : detectedService === 'direct' ? 'Direct video' : 'Local file'
+                      }</span>
+                    </div>
+                  )}
+                  <div className="drag-drop-hint">
+                    <span>Drop a <strong>.torrent</strong> or <strong>video file</strong> anywhere</span>
+                  </div>
+                </div>
+              </section>
             </div>
-          </section>
+          )}
 
           {/* Streaming flow pipeline above the movie player */}
           <TorrentStats stats={torrentStats} duration={mediaDuration} isPlaying={isPlayerPlaying} />

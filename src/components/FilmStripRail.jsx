@@ -233,10 +233,10 @@ export default function FilmStripRail({
               const displayTitle = cleanMovieTitle(item.title);
               const posterUrl = posters[displayTitle] || '';
 
-              // Full-bleed ElevenLabs cylindrical geometry: wide 100vw spread, 50deg side yaw
+              // Full-bleed ElevenLabs hero cylindrical geometry: 500px center card, wide 100vw spread
               const isMobile = typeof window !== 'undefined' && window.innerWidth <= 640;
-              const translateX = offset * (isMobile ? 255 : 540);
-              const translateZ = absOffset * (isMobile ? -110 : -170);
+              const translateX = offset * (isMobile ? 255 : 580);
+              const translateZ = absOffset * (isMobile ? -110 : -180);
               const rotateY = offset * -50;
               const scale = offset === 0 ? 1 : 0.9;
               const opacity = isVisible ? 1 : 0;
