@@ -884,6 +884,33 @@ export default function App() {
 
   const loadSeqRef = useRef(0);
 
+  const handleLogoClick = () => {
+    loadSeqRef.current += 1;
+    clearTorrentPolling();
+    setShowAddModal(false);
+    setShowAdmin(false);
+    setShowDebug(false);
+    setShowSettings(false);
+    setShowShortcuts(false);
+    if (session.token || isOfflineMode) {
+      setCurrentVideo(null);
+      setIsPlayerPlaying(false);
+      setMediaDuration(0);
+      setNeedsTranscode(false);
+      setVcodec('');
+      setAcodec('');
+      setTorrentStats(null);
+      setActiveTorrentInfo(null);
+      setPlayerLoading(false);
+      setPlayerLoaderMessage('');
+    } else {
+      setShowAuth(false);
+    }
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   // Loading Streams
   const loadVideoFromUrl = async (url, customTitle = null, resumeSource = null) => {
     const reqId = ++loadSeqRef.current;
@@ -1649,8 +1676,16 @@ export default function App() {
       <header className="app-header">
         <div className="header-inner">
           <div className="header-logo">
-            <BrandMark className="logo-icon rs-brand-mark" />
-            <h1>Raw<span>Stream</span></h1>
+            <button
+              type="button"
+              className="header-logo-btn"
+              onClick={handleLogoClick}
+              aria-label={(session.token || isOfflineMode) ? 'Back to movie carousel' : 'RawStream home'}
+              title={(session.token || isOfflineMode) ? 'Back to library carousel' : 'RawStream home'}
+            >
+              <BrandMark className="logo-icon rs-brand-mark" />
+              <h1>Raw<span>Stream</span></h1>
+            </button>
             {isOfflineMode && (
               <span className="demo-mode-badge" style={{
                 background: 'rgba(245, 158, 11, 0.15)',

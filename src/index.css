@@ -4292,6 +4292,25 @@ body.is-fullscreen-active {
   align-items: center;
   gap: 0.7rem !important;
 }
+.header-logo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.2rem 0.35rem 0.2rem 0.2rem;
+  margin: -0.2rem 0 -0.2rem -0.2rem;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 12px;
+  cursor: pointer;
+  color: inherit;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.header-logo-btn:hover {
+  opacity: 0.84;
+}
+.header-logo-btn:active {
+  transform: scale(0.98);
+}
 .header-logo h1 {
   font-family: var(--sans) !important;
   font-size: 1.25rem !important;
