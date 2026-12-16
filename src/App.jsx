@@ -10,6 +10,8 @@ import Player from './components/Player';
 import HistorySidebar from './components/HistorySidebar';
 import AdminDashboard from './components/AdminDashboard';
 import AuthOverlay from './components/AuthOverlay';
+import LandingPage from './components/LandingPage';
+import ProjectorBeam from './components/ProjectorBeam';
 import DebugPanel from './components/DebugPanel';
 import TorrentStats from './components/TorrentStats';
 import TorrentFilesExplorer from './components/TorrentFilesExplorer';
@@ -118,7 +120,7 @@ export default function App() {
     isAdmin: localStorage.getItem('rawstream_session_is_admin') === 'true'
   });
   const sessionRef = useRef(session);
-  const [showAuth, setShowAuth] = useState(!session.token);
+  const [showAuth, setShowAuth] = useState(false);
 
   // Backend URL Config State (Default dynamic resolution)
   const [backendUrl, setBackendUrl] = useState('');
@@ -295,8 +297,9 @@ export default function App() {
 
   // Layout State
   const [showHistory, setShowHistory] = useState(() => {
-    // Hide sidebar on TV browsers by default to maximize player space
+    // Hide sidebar on TV and compact mobile screens by default to maximize stage space
     if (isTvBrowser) return false;
+    if (typeof window !== 'undefined' && window.innerWidth <= 900) return false;
     return true;
   });
   const [disableFx, setDisableFx] = useState(() => {
@@ -1640,6 +1643,15 @@ export default function App() {
             )}
           </div>
           <div className="header-actions">
+            {!session.token && !isOfflineMode && (
+              <button
+                type="button"
+                className="cinema-primary-btn header-signin-btn"
+                onClick={() => setShowAuth(true)}
+              >
+                Sign in
+              </button>
+            )}
             {session.token && (
               <div className="user-profile-badge">
                 <User size={14} style={{ color: 'var(--accent-secondary)', filter: 'drop-shadow(0 0 4px var(--accent-secondary))' }} />
@@ -1735,11 +1747,15 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Content Layout */}
+      {/* Logged-out Landing Page vs Main Content Layout */}
+      {!session.token && !isOfflineMode ? (
+        <LandingPage onSignIn={() => setShowAuth(true)} reduceMotion={disableFx} />
+      ) : (
       <div className={`main-layout ${showHistory ? '' : 'sidebar-collapsed'}`}>
         <main className="player-panel">
-          {/* Form parser card */}
+          {/* Form parser card inside the projector beam */}
           <section className={`input-card glass-panel ${dragOver ? 'drag-over' : ''}`}>
+            <ProjectorBeam paused={Boolean(currentVideo)} reduceMotion={disableFx} />
             <p className="eyebrow">Cloud · Torrent · Local</p>
             <h2>Stream anything, from anywhere</h2>
             <p className="subtitle">Paste a public Google Drive, OneDrive link, or Torrent Magnet below to play instantly.</p>
@@ -1843,6 +1859,7 @@ export default function App() {
           storageMode={storageMode}
         />
       </div>
+      )}
 
       {/* Settings Panel dialog drawer */}
       <dialog
