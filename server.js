@@ -470,17 +470,41 @@ function cleanOldTorrents() {
 function focusActiveTorrent(torrent) {
   if (!torrent || torrent.destroyed) return;
   try {
+    const activeHash = (torrent.infoHash || '').toLowerCase();
     for (const entry of activeTorrents.values()) {
       const other = entry?.torrent;
       if (!other || other === torrent || other.destroyed) continue;
       if ((other._activeStreamCount || 0) > 0) continue;
+      other._readaheadSelection = null;
       if (other.pieces?.length) {
         try { other.deselect(0, other.pieces.length - 1); } catch (e) {}
+      }
+    }
+    // Immediately retire idle FFmpeg transcodes from other torrents so they
+    // never keep background piece requests or CPU busy after switching movies.
+    for (const [key, session] of activeTranscodes.entries()) {
+      if (!session || session.destroyed) continue;
+      if (session.clientsCount <= 0 && session.infoHash && session.infoHash !== activeHash) {
+        try {
+          if (session.idleTimeout) clearTimeout(session.idleTimeout);
+          session.destroy();
+          activeTranscodes.delete(key);
+        } catch (e) {}
       }
     }
     const now = Date.now();
     if (!torrent.done && (torrent.downloadSpeed || 0) < 50 * 1024 && now - (torrent._lastFocusAnnounceAt || 0) > 20000) {
       torrent._lastFocusAnnounceAt = now;
+      if (Array.isArray(torrent.wires) && torrent.wires.length > 30) {
+        let dropped = 0;
+        for (const wire of torrent.wires) {
+          if (!wire._seenAt) wire._seenAt = now;
+          if (wire.peerChoking && (wire.downloaded || 0) === 0 && (now - wire._seenAt) > 15000) {
+            try { wire.destroy(); dropped++; } catch (e) {}
+            if (dropped >= 20) break;
+          }
+        }
+      }
       try { torrent.announce(DEFAULT_TRACKERS); } catch (e) {}
     }
   } catch (e) { /* ignore */ }
@@ -2522,6 +2546,7 @@ app.get('/api/stream', async (req, res) => {
       active = new ActiveTranscode(cacheKey, cachePath, ff);
       active.isTorrent = isTorrentStream;
       active.sourceKey = sourceKey;
+      active.infoHash = resolvedUrl.match(/infoHash=([a-f0-9]+)/i)?.[1]?.toLowerCase() || '';
       activeTranscodes.set(cacheKey, active);
 
       ff.stdout.on('data', (chunk) => {
@@ -3300,13 +3325,29 @@ app.get('/api/torrent/stream', async (req, res) => {
 
     req.on('close', () => {
       stream.destroy();
-      // Drop the explicit high/low-priority windows this request created; the
-      // FileIterator's own stream selection is removed by stream.destroy().
+      // Drop stale selection ranges from this response, then keep a bounded
+      // ~64MB sequential read-ahead active ahead of the playback cursor for
+      // browser requests so buffering continues between 32MB range bursts.
       try {
         for (const [from, to] of selectedRanges) {
           if (to >= from) torrent.deselect(from, to);
         }
         if (windowEnd >= windowStart) torrent.deselect(windowStart, windowEnd);
+
+        const prevAhead = torrent._readaheadSelection;
+        if (prevAhead && prevAhead.end >= prevAhead.start) {
+          torrent.deselect(prevAhead.start, prevAhead.end);
+          torrent._readaheadSelection = null;
+        }
+        if (!isProbe && !isFfmpeg && !torrent.destroyed) {
+          const cursorPos = absStart + bytesRead;
+          const aheadStart = Math.max(fileStartPiece, Math.min(fileEndPiece, Math.floor(cursorPos / pieceLength)));
+          const aheadEnd = Math.min(fileEndPiece, Math.floor((cursorPos + LOOKAHEAD_BYTES) / pieceLength));
+          if (aheadEnd >= aheadStart) {
+            torrent.select(aheadStart, aheadEnd, priorityLow);
+            torrent._readaheadSelection = { start: aheadStart, end: aheadEnd };
+          }
+        }
       } catch (e) { /* torrent may be destroyed */ }
     });
 
