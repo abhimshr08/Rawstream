@@ -314,6 +314,7 @@ export default function App() {
   const [debugLogs, setDebugLogs] = useState('[App started. Awaiting video stream...]');
   const [dragOver, setDragOver] = useState(false);
   const [playerLoading, setPlayerLoading] = useState(false);
+  const [isPlayerPlaying, setIsPlayerPlaying] = useState(false);
   const [playerLoaderMessage, setPlayerLoaderMessage] = useState('');
 
   // Torrent and Media State
@@ -1552,7 +1553,7 @@ export default function App() {
   }
 
   return (
-    <div className="app-container" onDragOver={(e) => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)} onDrop={async (e) => {
+    <div className={`app-container ${isPlayerPlaying ? 'lights-down' : ''}`} onDragOver={(e) => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)} onDrop={async (e) => {
       e.preventDefault();
       setDragOver(false);
       const files = e.dataTransfer.files;
@@ -1762,9 +1763,6 @@ export default function App() {
 
             <form onSubmit={handleFormSubmit} className="media-parser-form-container">
               <div className="url-box-wrapper ticket-stub-box">
-                <span className="input-icon">
-                  <Folder size={16} />
-                </span>
                 <input
                   id="url-input"
                   type="text"
@@ -1828,6 +1826,8 @@ export default function App() {
             onSyncProgress={updateHistoryProgress}
             onTorrentStats={setTorrentStats}
             torrentInfo={activeTorrentInfo}
+            torrentStats={torrentStats}
+            onPlayingChange={setIsPlayerPlaying}
             apiBaseUrl={apiBaseUrl}
             disableFx={disableFx}
           />

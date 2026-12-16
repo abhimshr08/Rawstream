@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Play, AlertTriangle, FileVideo, Check } from 'lucide-react';
 import Controls from './Controls';
 import { getHlsMode, setHlsMode, buildHlsPlaylistUrl } from '../hlsSource';
+import FilmLeaderLoader from './FilmLeaderLoader';
 
 const convertSrtToVtt = (srtText) => {
   let vtt = 'WEBVTT\n\n' + srtText;
@@ -195,6 +196,8 @@ export default function Player({
   onSyncProgress,
   onTorrentStats,          // Added callback for client-side stats
   torrentInfo,
+  torrentStats = null,
+  onPlayingChange,
   apiBaseUrl = '',
   disableFx = false
 }) {
@@ -205,6 +208,9 @@ export default function Player({
 
   // Player State
   const [isPlaying, setIsPlaying] = useState(false);
+  useEffect(() => {
+    onPlayingChange?.(isPlaying);
+  }, [isPlaying, onPlayingChange]);
   const [isBuffering, setIsBuffering] = useState(false);
   const [loaderMessage, setLoaderMessage] = useState('');
   const [bufferPercent, setBufferPercent] = useState(0);
@@ -2942,15 +2948,12 @@ export default function Player({
 
       {/* Loading Overlay */}
       {(isBuffering || playerLoading) && (
-        <div id="player-loader" className="player-loader" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', alignItems: 'center' }}>
-          <div className="spinner" />
-          <p style={{ margin: 0 }}>{playerLoaderMessage || loaderMessage}</p>
-          {currentVideo?.service === 'torrent' && torrentPlayerMode === 'p2p' && (
-            <div style={{ marginTop: '0.5rem', fontSize: '0.75rem', color: 'rgba(255,255,255,0.4)', textAlign: 'center', lineHeight: '1.4', maxWidth: '300px' }}>
-              Tip: Browser P2P streaming requires active WebRTC peers. If buffering hangs, switch to the server stream mode.
-            </div>
-          )}
-        </div>
+        <FilmLeaderLoader
+          isTorrent={currentVideo?.service === 'torrent'}
+          torrentStats={torrentStats}
+          loaderMessage={playerLoaderMessage || loaderMessage}
+          reduceMotion={disableFx}
+        />
       )}
 
       {/* Audio visualizer canvas */}

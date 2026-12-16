@@ -1957,3 +1957,136 @@ body.is-fullscreen-active {
   height: 100%;
   background: var(--velvet-bright);
 }
+
+
+/* ---------- Phase E: Player Chrome, Film-Leader Loader & Lights-Down ---------- */
+.ticket-stub-box input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+.torrent-mode-btn.active {
+  background: var(--beam) !important;
+  color: var(--auditorium) !important;
+  border-color: var(--beam) !important;
+}
+
+.player-container.is-empty {
+  display: none !important;
+}
+
+/* Lights down: dim surrounding lobby while video plays; restore on hover/focus */
+.app-container .app-header,
+.app-container .ticket-window,
+.app-container .film-strip-section,
+.app-container .history-sidebar,
+.app-container .torrent-stats-card,
+.app-container .torrent-files-card {
+  transition: opacity 0.42s var(--ease-flow);
+}
+.app-container.lights-down .app-header,
+.app-container.lights-down .ticket-window,
+.app-container.lights-down .film-strip-section,
+.app-container.lights-down .history-sidebar {
+  opacity: 0.28;
+}
+.app-container.lights-down .app-header:hover,
+.app-container.lights-down .app-header:focus-within,
+.app-container.lights-down .ticket-window:hover,
+.app-container.lights-down .ticket-window:focus-within,
+.app-container.lights-down .film-strip-section:hover,
+.app-container.lights-down .film-strip-section:focus-within,
+.app-container.lights-down .history-sidebar:hover,
+.app-container.lights-down .history-sidebar:focus-within {
+  opacity: 1;
+}
+
+/* Liquid-glass player HUDs (controls bar, menus, resume prompt) */
+.player-container .video-controls {
+  background: linear-gradient(to top, rgba(8, 11, 24, 0.92), rgba(12, 16, 34, 0.56) 68%, transparent) !important;
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px)) !important;
+}
+.player-container .dropdown-menu,
+.resume-prompt-content {
+  background: var(--glass-bg) !important;
+  border: 1px solid var(--glass-border) !important;
+  box-shadow: var(--glass-shadow), inset 0 1px 0 rgba(185, 204, 245, 0.14) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(150%) !important;
+  backdrop-filter: blur(18px) saturate(150%) !important;
+  color: var(--ink) !important;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .player-container .dropdown-menu,
+  .resume-prompt-content {
+    background: var(--glass-bg-fallback) !important;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .player-container .dropdown-menu,
+  .resume-prompt-content {
+    background: var(--glass-bg-fallback) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+.player-container .progress-fill,
+.player-container .stats-meter-fill {
+  background: var(--velvet-bright) !important;
+}
+
+/* Film-leader countdown loader */
+.film-leader {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--ticket);
+}
+.film-leader-dial {
+  position: relative;
+  width: 68px;
+  height: 68px;
+  display: grid;
+  place-items: center;
+}
+.film-leader-svg {
+  width: 100%;
+  height: 100%;
+}
+.film-leader-ring {
+  fill: rgba(12, 16, 34, 0.72);
+  stroke: rgba(239, 227, 204, 0.42);
+  stroke-width: 1.5;
+}
+.film-leader-inner-ring {
+  fill: none;
+  stroke: rgba(239, 227, 204, 0.2);
+  stroke-width: 1;
+}
+.film-leader-cross {
+  stroke: rgba(239, 227, 204, 0.25);
+  stroke-width: 1;
+}
+.film-leader-sweep {
+  fill: rgba(255, 196, 107, 0.24);
+  transform-origin: 40px 40px;
+}
+@keyframes leaderSweep {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.reduce-motion) .film-leader:not(.is-reduced) .film-leader-sweep {
+    animation: leaderSweep 1.2s linear infinite;
+  }
+}
+.film-leader-mark {
+  position: absolute;
+  font-size: 0.75rem;
+  color: var(--beam);
+}
+.film-leader-stage {
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--ink);
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
+}
