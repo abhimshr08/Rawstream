@@ -1,95 +1,156 @@
 /* ============================================================
-   RawStream — Minimal editorial design system
-   Warm paper, ink, hairline rules, serif display + Inter UI.
+   RawStream — After-Hours Cinema Design System
+   Auditorium ink-blue, velvet, warm projector beam, liquid glass.
    Loaded after legacy styles.css so it owns the visual layer.
    ============================================================ */
 
 :root {
-  --paper: #f6f5f1;
-  --surface: #ffffff;
-  --ink: #141414;
-  --ink-soft: #33322f;
-  --muted: #6f6c65;
-  --faint: #9b978e;
-  --line: #e4e1d8;
-  --line-strong: #cfcbc1;
-  --accent-soft: #eceae3;
-  --danger: #b4442f;
-  --danger-soft: #f6e7e2;
-  --ok: #3f6b4f;
+  /* Core After-Hours Cinema tokens */
+  --auditorium: #0C1022;
+  --stage: #11162D;
+  --stage-raised: #171E3B;
+  --velvet: #7A1530;
+  --velvet-bright: #981D3E;
+  --beam: #FFC46B;
+  --beam-soft: rgba(255, 196, 107, 0.14);
+  --haze: #B9CCF5;
+  --ticket: #EFE3CC;
+  --ticket-ink: #161412;
+  --ink: #F4F5FA;
+  --ink-soft: #C9CFE3;
+  --ash: #8A8FA8;
+  --muted: #8A8FA8;
+  --faint: #646B88;
+
+  /* Compatibility aliases mapped to the cinema palette */
+  --paper: var(--auditorium);
+  --surface: var(--stage);
+  --line: rgba(185, 204, 245, 0.14);
+  --line-strong: rgba(185, 204, 245, 0.28);
+  --accent-soft: rgba(185, 204, 245, 0.08);
+  --danger: #E06C5A;
+  --danger-soft: rgba(224, 108, 90, 0.16);
+  --ok: #5FB886;
+
+  /* Liquid glass (HUDs, menus, toasts, modals, resume prompt) */
+  --glass-bg: rgba(17, 22, 45, 0.72);
+  --glass-bg-fallback: rgba(12, 16, 34, 0.94);
+  --glass-border: rgba(185, 204, 245, 0.18);
+  --glass-hover-border: rgba(185, 204, 245, 0.34);
+  --glass-shadow: 0 24px 60px -24px rgba(3, 6, 18, 0.78);
 
   --radius-sm: 8px;
   --radius: 14px;
-  --radius-lg: 22px;
-  --gutter: 2rem;
+  --radius-lg: 20px;
+  --gutter: clamp(1rem, 3vw, 2.25rem);
 
-  --shadow-sm: 0 1px 2px rgba(20, 20, 20, 0.04);
-  --shadow-md: 0 24px 60px -32px rgba(20, 20, 20, 0.28);
+  --shadow-sm: 0 2px 8px rgba(3, 6, 18, 0.35);
+  --shadow-md: 0 24px 60px -28px rgba(3, 6, 18, 0.72);
 
-  --serif: "Instrument Serif", "Times New Roman", Georgia, serif;
-  --sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* Typography */
+  --display: "Bricolage Grotesque", system-ui, -apple-system, sans-serif;
+  --serif: var(--display);
+  --sans: "Instrument Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
 
-  /* Legacy tokens remapped so old rules resolve to the new palette */
-  --bg-primary: var(--paper);
-  --bg-secondary: var(--surface);
+  /* Motion */
+  --ease-flow: cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-smooth: all 0.34s var(--ease-flow);
+  --transition-fast: all 0.18s var(--ease-flow);
+
+  /* Legacy tokens remapped */
+  --bg-primary: var(--auditorium);
+  --bg-secondary: var(--stage);
   --text-main: var(--ink);
-  --text-muted: var(--muted);
+  --text-muted: var(--ash);
   --text-dimmed: var(--faint);
-  --accent-primary: var(--ink);
-  --accent-secondary: var(--ink-soft);
-  --accent-glow: transparent;
-  --glass-bg: var(--surface);
-  --glass-border: var(--line);
-  --glass-hover-border: var(--line-strong);
-  --glass-shadow: var(--shadow-md);
+  --accent-primary: var(--beam);
+  --accent-secondary: var(--velvet);
+  --accent-glow: rgba(255, 196, 107, 0.22);
   --border-color: var(--line);
   --border-radius-sm: var(--radius-sm);
   --border-radius-md: var(--radius);
   --border-radius-lg: var(--radius-lg);
   --font-sans: var(--sans);
   --font-mono: var(--mono);
-  --transition-smooth: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-  --transition-fast: all 0.15s ease;
 }
 
 /* ---------- Base ---------- */
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+html {
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  background-color: var(--auditorium);
+  color-scheme: dark;
+}
 body {
   margin: 0;
   padding: 0;
   font-family: var(--sans);
-  font-size: 15.5px;
-  line-height: 1.6;
+  font-size: clamp(0.9375rem, 0.9rem + 0.2vw, 1rem);
+  line-height: 1.55;
   color: var(--ink);
-  background-color: var(--paper) !important;
-  background-image: none !important;
+  background-color: var(--auditorium) !important;
+  background-image:
+    radial-gradient(ellipse 80% 55% at 50% -10%, rgba(255, 196, 107, 0.06), transparent 68%),
+    radial-gradient(ellipse 70% 50% at 85% 15%, rgba(122, 21, 48, 0.12), transparent 65%) !important;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   min-height: 100vh;
+  min-height: calc(var(--vh, 1vh) * 100);
   overflow-x: hidden;
 }
 img, video, canvas, svg { display: block; max-width: 100%; }
 input, button, textarea, select { font: inherit; color: inherit; }
 a { color: var(--ink); text-decoration: none; }
-a:hover { opacity: 0.7; }
-::selection { background: var(--ink); color: var(--paper); }
+a:hover { color: var(--beam); }
+::selection { background: var(--beam); color: var(--auditorium); }
 
 h1, h2, h3, h4, h5, h6 {
-  font-family: var(--serif);
-  font-weight: 400;
-  letter-spacing: -0.015em;
+  font-family: var(--display);
+  font-weight: 600;
+  letter-spacing: -0.025em;
   line-height: 1.08;
   color: var(--ink);
   margin: 0 0 0.5rem;
 }
-p { margin: 0 0 1rem; }
+h1 { font-size: clamp(2rem, 4.4vw, 3.65rem); font-weight: 700; letter-spacing: -0.03em; line-height: 1.02; }
+h2 { font-size: clamp(1.35rem, 2.2vw, 1.85rem); }
+h3 { font-size: clamp(1.1rem, 1.4vw, 1.35rem); }
+p { margin: 0 0 1rem; max-width: 72ch; }
+
+.tabular,
+#current-time,
+#duration-time,
+#torrent-speed {
+  font-variant-numeric: tabular-nums;
+}
 
 :focus-visible {
-  outline: 2px solid var(--ink) !important;
+  outline: 2px solid var(--beam) !important;
   outline-offset: 2px !important;
-  box-shadow: none !important;
+  box-shadow: 0 0 0 4px rgba(255, 196, 107, 0.16) !important;
+}
+
+/* Liquid glass utility + reduced-transparency / unsupported fallback */
+.liquid-glass {
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 rgba(185, 204, 245, 0.12);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .liquid-glass {
+    background: var(--glass-bg-fallback);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .liquid-glass {
+    background: var(--glass-bg-fallback);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 /* ---------- App shell ---------- */
@@ -97,7 +158,8 @@ p { margin: 0 0 1rem; }
   display: flex;
   flex-direction: column;
   min-height: 100vh;
-  background: var(--paper);
+  min-height: calc(var(--vh, 1vh) * 100);
+  background: transparent;
 }
 
 /* ---------- Header ---------- */
@@ -105,11 +167,11 @@ p { margin: 0 0 1rem; }
   position: sticky;
   top: 0;
   z-index: 100;
-  padding: 0.9rem 0;
-  background: rgba(246, 245, 241, 0.86) !important;
+  padding: 0.85rem 0;
+  background: rgba(12, 16, 34, 0.78) !important;
   border-bottom: 1px solid var(--line) !important;
-  -webkit-backdrop-filter: blur(14px) saturate(1.1);
-  backdrop-filter: blur(14px) saturate(1.1);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
 }
 .header-inner {
   width: 100%;
