@@ -12,6 +12,7 @@ import AdminDashboard from './components/AdminDashboard';
 import AuthOverlay from './components/AuthOverlay';
 import LandingPage from './components/LandingPage';
 import ProjectorBeam from './components/ProjectorBeam';
+import FilmStripRail from './components/FilmStripRail';
 import DebugPanel from './components/DebugPanel';
 import TorrentStats from './components/TorrentStats';
 import TorrentFilesExplorer from './components/TorrentFilesExplorer';
@@ -1753,36 +1754,36 @@ export default function App() {
       ) : (
       <div className={`main-layout ${showHistory ? '' : 'sidebar-collapsed'}`}>
         <main className="player-panel">
-          {/* Form parser card inside the projector beam */}
-          <section className={`input-card glass-panel ${dragOver ? 'drag-over' : ''}`}>
+          {/* Ticket-window card inside the projector beam */}
+          <section className={`input-card ticket-window glass-panel ${dragOver ? 'drag-over' : ''}`}>
             <ProjectorBeam paused={Boolean(currentVideo)} reduceMotion={disableFx} />
-            <p className="eyebrow">Cloud · Torrent · Local</p>
-            <h2>Stream anything, from anywhere</h2>
-            <p className="subtitle">Paste a public Google Drive, OneDrive link, or Torrent Magnet below to play instantly.</p>
+            <h2>Add a title</h2>
+            <p className="subtitle">Paste a magnet, Drive or OneDrive link, or drop a .torrent file.</p>
 
             <form onSubmit={handleFormSubmit} className="media-parser-form-container">
-              <div className="url-box-wrapper">
+              <div className="url-box-wrapper ticket-stub-box">
                 <span className="input-icon">
                   <Folder size={16} />
                 </span>
                 <input
+                  id="url-input"
                   type="text"
                   value={streamUrlInput}
                   onChange={(e) => handleUrlInputChange(e.target.value)}
-                  placeholder="Paste cloud link, magnet, or drop video/.torrent file..."
+                  placeholder="Paste a magnet, Drive or OneDrive link, or drop a .torrent file"
                   required
                   autoComplete="off"
                   aria-label="Video or Torrent Link"
                 />
-                <button type="button" className="clip-paste-action" title="Paste from Clipboard" onClick={pasteFromClipboard}>
+                <button type="button" className="clip-paste-action ticket-stub-btn" title="Paste from clipboard" onClick={pasteFromClipboard}>
                   <Clipboard size={14} />
                   <span className="btn-text">Paste</span>
                 </button>
               </div>
               <div className="controls-box-row">
-                <button type="submit" className="load-media-action">
+                <button id="stream-btn" type="submit" className="load-media-action cinema-primary-btn">
                   <Play size={16} fill="currentColor" />
-                  Load Stream
+                  Play
                 </button>
                 <button type="button" className="reset-fields-action" onClick={clearInput}>Clear</button>
               </div>
@@ -1795,12 +1796,12 @@ export default function App() {
                   <span>{
                     detectedService === 'google' ? 'Google Drive' :
                       detectedService === 'onedrive' ? 'OneDrive' :
-                        detectedService === 'torrent' ? 'BitTorrent Magnet' : detectedService === 'direct' ? 'Direct Video' : 'Local File'
-                  } detected</span>
+                        detectedService === 'torrent' ? 'BitTorrent magnet' : detectedService === 'direct' ? 'Direct video' : 'Local file'
+                  }</span>
                 </div>
               )}
               <div className="drag-drop-hint">
-                <span>Or drag & drop a <strong>.torrent</strong> or <strong>video file</strong> here</span>
+                <span>Drop a <strong>.torrent</strong> or <strong>video file</strong> anywhere</span>
               </div>
             </div>
           </section>
@@ -1841,6 +1842,23 @@ export default function App() {
 
           {/* Torrent downloading status details card */}
           <TorrentStats stats={torrentStats} duration={mediaDuration} />
+
+          {/* Film-strip "Continue watching" rail */}
+          <FilmStripRail
+            list={historyList}
+            currentVideoId={currentVideo?.id}
+            onSelect={(item) => {
+              const open = () => {
+                handleUrlInputChange(item.originalUrl);
+                loadVideoFromUrl(item.originalUrl, item.title, item);
+              };
+              if (typeof document !== 'undefined' && typeof document.startViewTransition === 'function' && !disableFx) {
+                document.startViewTransition(open);
+              } else {
+                open();
+              }
+            }}
+          />
         </main>
 
         {/* Stream History logs sidebar */}

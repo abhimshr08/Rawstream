@@ -1263,9 +1263,10 @@ body.is-fullscreen-active {
   .header-btn { min-width: 44px; min-height: 44px; width: 44px; height: 44px; padding: 0; justify-content: center; }
   .header-btn span { display: none; }
   .header-btn svg { width: 18px; height: 18px; }
-  .user-profile-badge { height: 44px; padding: 0 0.15rem 0 0.45rem; gap: 0.15rem; }
+  .user-profile-badge { height: 44px; padding: 0 0.15rem; gap: 0; }
+  .user-profile-badge > svg,
   .user-profile-badge > span { display: none; }
-  .user-profile-badge .logout-btn { min-width: 36px; min-height: 36px; padding: 0 0.35rem; }
+  .user-profile-badge .logout-btn { min-width: 40px; min-height: 40px; padding: 0; border-left: none !important; }
   .user-profile-badge .logout-btn span { display: none; }
   .input-card { padding: 1.5rem 1.15rem 1.35rem; border-radius: 18px !important; }
   .input-card h2 { font-size: clamp(1.9rem, 8vw, 2.6rem); }
@@ -1796,4 +1797,163 @@ body.is-fullscreen-active {
   .sources-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+
+/* ---------- Phase D: Ticket Window & Film-Strip Rail ---------- */
+.ticket-window {
+  background: linear-gradient(150deg, rgba(17, 22, 45, 0.94), rgba(12, 16, 34, 0.98)) !important;
+  border: 1px solid var(--line-strong) !important;
+  border-radius: var(--radius-lg) !important;
+}
+.ticket-stub-box {
+  background: rgba(12, 16, 34, 0.85) !important;
+  border: 1px solid var(--line-strong) !important;
+  border-radius: 12px !important;
+  padding: 0.3rem 0.35rem 0.3rem 0.95rem !important;
+  transition: border-color 0.22s var(--ease-flow), box-shadow 0.25s var(--ease-flow) !important;
+}
+.ticket-stub-box:focus-within {
+  border-color: var(--beam) !important;
+  box-shadow: 0 0 0 3px rgba(255, 196, 107, 0.18) !important;
+}
+.ticket-stub-btn {
+  background: var(--ticket) !important;
+  color: var(--ticket-ink) !important;
+  border: 1px dashed rgba(22, 20, 18, 0.28) !important;
+  border-radius: 8px !important;
+  font-weight: 600 !important;
+  min-height: 38px;
+}
+.ticket-stub-btn:hover {
+  background: #f6ecd9 !important;
+  color: var(--ticket-ink) !important;
+}
+.load-media-action.cinema-primary-btn {
+  background: linear-gradient(135deg, var(--velvet) 0%, var(--velvet-bright) 100%) !important;
+  color: var(--ink) !important;
+  border: 1px solid rgba(255, 196, 107, 0.34) !important;
+}
+
+.film-strip-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.film-strip-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.film-strip-header h3 {
+  margin: 0;
+  font-family: var(--display);
+  font-size: clamp(1.15rem, 1.8vw, 1.4rem);
+  font-weight: 600;
+  color: var(--ink);
+}
+.film-strip-track {
+  background: #080b18;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.55rem 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.film-strip-sprockets {
+  height: 10px;
+  margin: 0 0.75rem;
+  background-image: repeating-linear-gradient(
+    to right,
+    rgba(239, 227, 204, 0.22) 0 12px,
+    transparent 12px 28px
+  );
+  border-radius: 2px;
+  opacity: 0.75;
+}
+.film-strip-frames {
+  display: flex;
+  gap: 0.75rem;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  padding: 0.15rem 0.75rem;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.film-frame {
+  position: relative;
+  flex: 0 0 clamp(220px, 28vw, 272px);
+  scroll-snap-align: start;
+  text-align: left;
+  background: var(--stage);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0.95rem 1rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 112px;
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 0.22s var(--ease-flow), background-color 0.22s ease;
+}
+.film-frame.is-active {
+  border-color: var(--beam);
+  background: var(--stage-raised);
+}
+@media (hover: hover) {
+  .film-frame::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(
+      220px circle at var(--pointer-x, 50%) var(--pointer-y, 50%),
+      rgba(185, 204, 245, 0.16),
+      transparent 70%
+    );
+    transition: opacity 0.25s ease;
+  }
+  .film-frame:hover::before {
+    opacity: 1;
+  }
+  .film-frame:hover {
+    border-color: var(--haze);
+  }
+}
+.film-frame-title {
+  font-family: var(--sans);
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.film-frame-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  color: var(--ash);
+}
+.film-frame-progress {
+  display: block;
+  width: 100%;
+  height: 3px;
+  background: rgba(185, 204, 245, 0.14);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.film-frame-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--velvet-bright);
 }

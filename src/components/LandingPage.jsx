@@ -67,17 +67,13 @@ export default function LandingPage({ onSignIn, reduceMotion = false }) {
       <section className="landing-section landing-sequence" aria-labelledby="landing-steps-heading">
         <h2 id="landing-steps-heading">From link to screening in three steps</h2>
         <ol className="sequence-grid">
-          {steps.map((step) => {
-            const Icon = step.icon;
-            return (
+          {steps.map((step) => (
               <li key={step.num} className="sequence-item landing-reveal">
                 <div className="sequence-num tabular">{step.num}</div>
-                <Icon size={20} className="sequence-icon" aria-hidden="true" />
                 <h3>{step.title}</h3>
                 <p>{step.desc}</p>
               </li>
-            );
-          })}
+          ))}
         </ol>
       </section>
 
