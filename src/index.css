@@ -4186,8 +4186,8 @@ body.is-fullscreen-active {
 }
 .cylinder-stage {
   width: 100vw !important;
-  height: 550px !important;
-  perspective: 1700px !important;
+  height: 600px !important;
+  perspective: 1450px !important;
   overflow: visible !important;
 }
 .cylinder-wing-band {
@@ -4195,8 +4195,8 @@ body.is-fullscreen-active {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  width: min(1000px, 78vw);
-  height: 260px;
+  width: min(880px, 76vw);
+  height: 230px;
   border-radius: 18px;
   background: rgba(255, 255, 255, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.92);
@@ -4207,16 +4207,20 @@ body.is-fullscreen-active {
   z-index: 1;
 }
 .cylinder-card {
-  width: clamp(360px, 35vw, 500px) !important;
-  height: clamp(360px, 35vw, 500px) !important;
-  border-radius: 28px !important;
-  padding: 1.65rem 1.8rem !important;
+  width: clamp(380px, 36vw, 520px) !important;
+  height: clamp(380px, 36vw, 520px) !important;
+  border-radius: 0 !important;
+  border: none !important;
+  padding: 1.75rem 1.9rem !important;
   justify-content: flex-end !important;
   gap: 0.95rem !important;
+  filter: drop-shadow(0 28px 46px rgba(15, 23, 42, 0.28));
   transition:
     transform 0.58s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.45s ease !important;
 }
+.cylinder-nav-prev { left: max(0.75rem, calc(50% - 305px)) !important; }
+.cylinder-nav-next { right: max(0.75rem, calc(50% - 305px)) !important; }
 .cylinder-card:active {
   transform: scale(0.98) !important;
 }
@@ -4243,8 +4247,8 @@ body.is-fullscreen-active {
   background: rgba(15, 23, 42, 0.06) !important;
   transform: translateY(-50%) scale(1.06);
 }
-.cylinder-nav-prev { left: max(0.75rem, calc(50% - 340px)) !important; }
-.cylinder-nav-next { right: max(0.75rem, calc(50% - 340px)) !important; }
+.cylinder-nav-prev { left: max(0.75rem, calc(50% - 305px)) !important; }
+.cylinder-nav-next { right: max(0.75rem, calc(50% - 305px)) !important; }
 
 /* Header + Add link button & Modal */
 .header-add-btn {
@@ -4364,6 +4368,11 @@ body.is-fullscreen-active {
     width: 286px !important;
     height: 310px !important;
     padding: 1.25rem !important;
+  }
+  .cylinder-nav-btn {
+    background: rgba(255, 255, 255, 0.88) !important;
+    border-radius: 999px !important;
+    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.16) !important;
   }
   .cylinder-nav-prev { left: 0.35rem !important; }
   .cylinder-nav-next { right: 0.35rem !important; }

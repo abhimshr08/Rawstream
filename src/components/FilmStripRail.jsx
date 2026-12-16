@@ -194,11 +194,24 @@ export default function FilmStripRail({
   return (
     <section
       className={`film-strip-section ${isFlat ? 'is-flat' : 'is-cylindrical'}`}
-      aria-labelledby="continue-watching-heading"
+      aria-label="Continue watching"
     >
-      <div className="film-strip-header">
-        <h3 id="continue-watching-heading">Continue watching</h3>
-      </div>
+      {/* True cylindrical convex SVG clipPaths so top & bottom edges curve like a wrapped cylinder */}
+      {!isFlat && (
+        <svg width="0" height="0" style={{ position: 'absolute', pointerEvents: 'none' }} aria-hidden="true">
+          <defs>
+            <clipPath id="cyl-clip-center" clipPathUnits="objectBoundingBox">
+              <path d="M 0.06,0.02 Q 0.5,-0.015 0.94,0.02 Q 0.99,0.025 0.995,0.07 L 0.995,0.93 Q 0.99,0.975 0.94,0.98 Q 0.5,1.015 0.06,0.98 Q 0.01,0.975 0.005,0.93 L 0.005,0.07 Q 0.01,0.025 0.06,0.02 Z" />
+            </clipPath>
+            <clipPath id="cyl-clip-left" clipPathUnits="objectBoundingBox">
+              <path d="M 0.08,0.055 Q 0.55,-0.01 0.94,0.01 Q 0.99,0.015 0.995,0.06 L 0.995,0.94 Q 0.99,0.985 0.94,0.99 Q 0.55,1.01 0.08,0.945 Q 0.01,0.935 0.005,0.88 L 0.005,0.12 Q 0.01,0.065 0.08,0.055 Z" />
+            </clipPath>
+            <clipPath id="cyl-clip-right" clipPathUnits="objectBoundingBox">
+              <path d="M 0.06,0.01 Q 0.45,-0.01 0.92,0.055 Q 0.99,0.065 0.995,0.12 L 0.995,0.88 Q 0.99,0.935 0.92,0.945 Q 0.45,1.01 0.06,0.99 Q 0.01,0.985 0.005,0.94 L 0.005,0.06 Q 0.01,0.015 0.06,0.01 Z" />
+            </clipPath>
+          </defs>
+        </svg>
+      )}
 
       {!isFlat ? (
         <div className="cylinder-stage" role="region" aria-label="Continue watching carousel">
@@ -233,13 +246,17 @@ export default function FilmStripRail({
               const displayTitle = cleanMovieTitle(item.title);
               const posterUrl = posters[displayTitle] || '';
 
-              // Full-bleed ElevenLabs hero cylindrical geometry: 500px center card, wide 100vw spread
+              // ElevenLabs cylindrical geometry: narrower yawed side cards, wide open wing gaps
               const isMobile = typeof window !== 'undefined' && window.innerWidth <= 640;
-              const translateX = offset * (isMobile ? 255 : 580);
-              const translateZ = absOffset * (isMobile ? -110 : -180);
-              const rotateY = offset * -50;
-              const scale = offset === 0 ? 1 : 0.9;
+              const translateX = offset * (isMobile ? 245 : 530);
+              const translateZ = absOffset * (isMobile ? -110 : -165);
+              const rotateY = offset * (isMobile ? -48 : -62);
+              const scale = offset === 0 ? 1 : 0.92;
               const opacity = isVisible ? 1 : 0;
+
+              const clipUrl = offset === 0
+                ? 'url(#cyl-clip-center)'
+                : (offset < 0 ? 'url(#cyl-clip-left)' : 'url(#cyl-clip-right)');
 
               const cardBackground = posterUrl
                 ? `linear-gradient(180deg, rgba(15, 23, 42, 0.14) 0%, rgba(15, 23, 42, 0.86) 100%), url("${posterUrl}") center/cover no-repeat`
@@ -255,6 +272,8 @@ export default function FilmStripRail({
                   className={`film-frame cylinder-card ${offset === 0 ? 'is-center' : 'is-side'} ${isActive ? 'is-active' : ''}`}
                   style={{
                     '--card-bg': cardBackground,
+                    clipPath: clipUrl,
+                    WebkitClipPath: clipUrl,
                     transform: `translate3d(${translateX}px, 0, ${translateZ}px) rotateY(${rotateY}deg) scale(${scale})`,
                     opacity,
                     zIndex: 20 - absOffset,
