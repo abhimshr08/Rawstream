@@ -1849,7 +1849,7 @@ export default function App() {
           />
 
           {/* Torrent downloading status details card */}
-          <TorrentStats stats={torrentStats} duration={mediaDuration} />
+          <TorrentStats stats={torrentStats} duration={mediaDuration} isPlaying={isPlayerPlaying} />
 
           {/* Film-strip "Continue watching" rail */}
           <FilmStripRail
