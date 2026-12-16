@@ -124,7 +124,7 @@ export function paintPosterCanvas(canvas, { title, img, fallbackColors, isCenter
   ctx.shadowOffsetY = 4;
 
   const fontSize = title.length > 22 ? 62 : (title.length > 14 ? 74 : 84);
-  ctx.font = `700 ${fontSize}px "Bricolage Grotesque", system-ui, -apple-system, sans-serif`;
+  ctx.font = `700 ${fontSize}px "Instrument Sans", system-ui, -apple-system, sans-serif`;
 
   const maxWidth = size - 120;
   const words = (title || 'Untitled').split(/\s+/);

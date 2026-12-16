@@ -197,6 +197,7 @@ export default function FilmStripRail({
     if (!engine) return undefined;
     engineRef.current = engine;
 
+    let alive = true;
     const offscreen = document.createElement('canvas');
 
     const uploadCard = (idx, isCenter) => {
@@ -225,10 +226,16 @@ export default function FilmStripRail({
         img.crossOrigin = 'anonymous';
         img.onload = () => {
           loadedImgsRef.current.set(url, img);
-          uploadCard(idx, idx === targetIndexRef.current);
+          if (alive) uploadCard(idx, idx === targetIndexRef.current);
         };
         img.src = url;
       }
+    });
+
+    // Re-bake poster titles once Instrument Sans finishes downloading so WebGL matches DOM
+    document.fonts?.ready?.then(() => {
+      if (!alive) return;
+      items.forEach((_, idx) => uploadCard(idx, idx === targetIndexRef.current));
     });
 
     let rafId = 0;
@@ -319,6 +326,7 @@ export default function FilmStripRail({
     rafId = requestAnimationFrame(draw);
 
     return () => {
+      alive = false;
       if (rafId) cancelAnimationFrame(rafId);
       document.removeEventListener('visibilitychange', onVis);
       engine.destroy();
@@ -330,6 +338,7 @@ export default function FilmStripRail({
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine || isFlat || items.length === 0) return;
+    let alive = true;
     const offscreen = document.createElement('canvas');
     items.forEach((item, idx) => {
       const title = cleanMovieTitle(item.title);
