@@ -252,7 +252,7 @@ export default function FilmStripRail({
       let openingIdx = -1;
       const openState = openingRef.current;
       if (openState.active) {
-        openProgress = Math.min(1, Math.max(0.001, (now - openState.startTime) / 380));
+        openProgress = Math.min(1, Math.max(0.001, (now - openState.startTime) / 680));
         openingIdx = openState.idx;
       }
 
@@ -408,7 +408,7 @@ export default function FilmStripRail({
       openingRef.current = { active: false, startTime: 0, item: null, idx: -1, fallbackTimer: null };
       setIsOpening(false);
       onSelectRef.current?.(chosen);
-    }, 520);
+    }, 840);
     openingRef.current = {
       active: true,
       startTime: performance.now(),

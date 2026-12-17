@@ -4861,3 +4861,20 @@ body.is-fullscreen-active {
   pointer-events: none !important;
   transition: opacity 0.18s ease;
 }
+
+@keyframes playerMorphSettle {
+  from {
+    opacity: 0.9;
+    transform: scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.reduce-motion) .player-container:not(.is-empty) {
+    animation: playerMorphSettle 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}

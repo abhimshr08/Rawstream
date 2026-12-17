@@ -26,23 +26,38 @@ const FS_SRC = `
   uniform sampler2D uTex;
   uniform float uShade;
   uniform float uAlpha;
+  uniform float uCoverScaleY;
+  uniform float uBoxAspect;
+  uniform float uCornerR;
+  uniform float uDarken;
   varying vec2 vUv;
   varying float vDepth;
   void main() {
+    vec2 coverUv = vec2(vUv.x, (vUv.y - 0.5) / max(1.0, uCoverScaleY) + 0.5);
+    vec2 boxPos = abs(vUv - 0.5) * vec2(max(0.5, uBoxAspect), 1.0);
+    vec2 halfExt = max(vec2(0.0), vec2(max(0.5, uBoxAspect) * 0.5, 0.5) - vec2(uCornerR));
+    float sdf = length(max(boxPos - halfExt, 0.0)) - uCornerR;
+    float rMask = 1.0 - smoothstep(-0.005, 0.005, sdf);
+
     if (gl_FrontFacing) {
-      vec4 col = texture2D(uTex, vUv);
-      if (col.a < 0.02) discard;
+      vec4 col = texture2D(uTex, clamp(coverUv, 0.004, 0.996));
+      float alpha = max(col.a, step(1.05, uCoverScaleY)) * rMask;
+      if (alpha < 0.02) discard;
       float light = mix(uShade, 1.0, clamp((vDepth + 0.25) / 1.4, 0.0, 1.0));
-      gl_FragColor = vec4(col.rgb * light, col.a * uAlpha);
+      vec3 cinemaBg = vec3(0.035, 0.048, 0.095);
+      vec3 lit = mix(col.rgb * light, cinemaBg, uDarken);
+      float rim = smoothstep(-0.018, -0.002, sdf) * rMask * (0.16 + uDarken * 0.22);
+      lit = mix(lit, vec3(0.82, 0.86, 1.0), rim);
+      gl_FragColor = vec4(lit, alpha * uAlpha);
     } else {
       // Sample mirrored U for rounded silhouette mask + faint flipped artwork bleed
       vec4 flipped = texture2D(uTex, vec2(1.0 - vUv.x, vUv.y));
-      if (flipped.a < 0.02) discard;
+      if (flipped.a * rMask < 0.02) discard;
       // Crisp warm matte off-white card back matching ElevenLabs cylinder back-faces
       vec3 paper = vec3(0.988, 0.984, 0.974);
       vec3 tint = mix(paper, flipped.rgb, 0.05);
       float backLight = mix(0.96, 1.0, clamp((vDepth + 1.2) / 1.2, 0.0, 1.0));
-      gl_FragColor = vec4(tint * backLight, flipped.a * 0.98 * uAlpha);
+      gl_FragColor = vec4(tint * backLight, flipped.a * rMask * 0.98 * uAlpha);
     }
   }
 `;
@@ -189,6 +204,10 @@ export function createCylinderEngine(canvas) {
   const uTex = gl.getUniformLocation(prog, 'uTex');
   const uShade = gl.getUniformLocation(prog, 'uShade');
   const uAlpha = gl.getUniformLocation(prog, 'uAlpha');
+  const uCoverScaleY = gl.getUniformLocation(prog, 'uCoverScaleY');
+  const uBoxAspect = gl.getUniformLocation(prog, 'uBoxAspect');
+  const uCornerR = gl.getUniformLocation(prog, 'uCornerR');
+  const uDarken = gl.getUniformLocation(prog, 'uDarken');
 
   const vbo = gl.createBuffer();
   const textures = new Map();
@@ -275,8 +294,25 @@ export function createCylinderEngine(canvas) {
     };
 
     const clampedOpen = Math.max(0, Math.min(1, openProgress));
-    const openEase = clampedOpen <= 0 ? 0 : 1 - Math.pow(1 - clampedOpen, 3);
-    const sideFade = clampedOpen <= 0 ? 1 : Math.max(0, 1 - clampedOpen / 0.55);
+    // Two-stage cinema morph:
+    // - unbendT (0 -> 0.55): curved cylinder arc physically flattens & parts side wings
+    // - expandT (0.20 -> 1.0): flat poster expands horizontally into a 16:9 theater screen
+    const unbendNorm = Math.min(1, clampedOpen / 0.55);
+    const unbendEase = unbendNorm <= 0 ? 0 : 1 - Math.pow(1 - unbendNorm, 3);
+    const expandNorm = Math.max(0, Math.min(1, (clampedOpen - 0.18) / 0.82));
+    const expandEase = expandNorm <= 0 ? 0 : (expandNorm < 0.5 ? 4 * expandNorm * expandNorm * expandNorm : 1 - Math.pow(-2 * expandNorm + 2, 3) / 2);
+    const darkenEase = Math.max(0, Math.min(1, (clampedOpen - 0.44) / 0.56));
+    const sideFade = clampedOpen <= 0 ? 1 : Math.max(0, 1 - clampedOpen / 0.58);
+
+    // Visible frustum dimensions at z = radius so the morphed 16:9 frame matches #player-container scale
+    const aspectView = width / Math.max(1, height);
+    const viewH = 2 * (camZ - radius) * Math.tan(((fovDeg * Math.PI) / 180) / 2);
+    const viewW = viewH * aspectView;
+    const isMobileView = aspectView < 0.9;
+    const maxStageW = isMobileView ? viewW * 0.95 : Math.min(viewW * 0.79, viewH * 1.62);
+    const targetPlayerH = Math.min(viewH * 0.86, maxStageW * (9 / 16));
+    const targetPlayerW = targetPlayerH * (16 / 9);
+    const yShift = isMobileView ? 0 : -0.06 * viewH * darkenEase;
 
     for (const slot of drawList) {
       const tex = textures.get(slot.itemIdx);
@@ -293,19 +329,26 @@ export function createCylinderEngine(canvas) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       const baseShade = Math.abs(slot.delta) < 0.25 ? 0.97 : 0.88;
-      gl.uniform1f(uShade, isOpeningCenter ? baseShade + (1.0 - baseShade) * openEase : baseShade);
+      gl.uniform1f(uShade, isOpeningCenter ? baseShade + (1.0 - baseShade) * unbendEase : baseShade);
       gl.uniform1f(uAlpha, alpha);
 
-      const angleShift = (!isOpeningCenter && openEase > 0)
-        ? Math.sign(slot.angle || 1) * 0.16 * openEase
+      const angleShift = (!isOpeningCenter && unbendEase > 0)
+        ? Math.sign(slot.angle || 1) * 0.34 * unbendEase
         : 0;
       const startA = slot.angle + angleShift - cardArc / 2;
       const endA = slot.angle + angleShift + cardArc / 2;
       const arcLen = radius * cardArc;
-      const flatW = arcLen * 1.24;
-      const flatHalfH = halfH * 1.06;
-      const curHalfH = isOpeningCenter ? halfH + (flatHalfH - halfH) * openEase : halfH;
-      const zFlat = radius + 0.38;
+      const curW = isOpeningCenter ? arcLen + (targetPlayerW - arcLen) * expandEase : arcLen;
+      const curH = isOpeningCenter ? cardHeight + (targetPlayerH - cardHeight) * expandEase : cardHeight;
+      const curHalfH = curH / 2;
+      const curAspect = curW / Math.max(0.01, curH);
+      gl.uniform1f(uBoxAspect, curAspect);
+      gl.uniform1f(uCoverScaleY, isOpeningCenter ? Math.max(1.0, curAspect) : 1.0);
+      gl.uniform1f(uCornerR, isOpeningCenter ? 0.062 - 0.014 * expandEase : 0.062);
+      gl.uniform1f(uDarken, isOpeningCenter ? darkenEase * 0.88 : 0.0);
+
+      // Slight forward push as it flattens, settling cleanly at z = radius + 0.08
+      const zFlat = radius + 0.08 * unbendEase;
 
       let ptr = 0;
       for (let seg = 0; seg <= SEGS; seg += 1) {
@@ -313,20 +356,21 @@ export function createCylinderEngine(canvas) {
         const a = startA + u * (endA - startA);
         const xCyl = radius * Math.sin(a);
         const zCyl = radius * Math.cos(a);
-        const xFlat = (u - 0.5) * flatW;
-        const x = isOpeningCenter ? xCyl + (xFlat - xCyl) * openEase : xCyl;
-        const z = isOpeningCenter ? zCyl + (zFlat - zCyl) * openEase : zCyl;
+        const xFlat = (u - 0.5) * curW;
+        const x = isOpeningCenter ? xCyl + (xFlat - xCyl) * Math.max(unbendEase, expandEase) : xCyl;
+        const z = isOpeningCenter ? zCyl + (zFlat - zCyl) * unbendEase : zCyl;
+        const yOff = isOpeningCenter ? yShift : 0;
 
         // Top vertex (v = 0)
         vertBuf[ptr++] = x;
-        vertBuf[ptr++] = curHalfH;
+        vertBuf[ptr++] = curHalfH + yOff;
         vertBuf[ptr++] = z;
         vertBuf[ptr++] = u;
         vertBuf[ptr++] = 0;
 
         // Bottom vertex (v = 1)
         vertBuf[ptr++] = x;
-        vertBuf[ptr++] = -curHalfH;
+        vertBuf[ptr++] = -curHalfH + yOff;
         vertBuf[ptr++] = z;
         vertBuf[ptr++] = u;
         vertBuf[ptr++] = 1;
