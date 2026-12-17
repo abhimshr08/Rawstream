@@ -1272,7 +1272,7 @@ export default function Player({
 
       while (!cancelled && Date.now() - startTime < maxWait) {
         try {
-          const res = await fetch(`${apiBaseUrl}/api/torrent/status?infoHash=${encodeURIComponent(infoHash)}`);
+          const res = await fetch(`${apiBaseUrl}/api/torrent/status?infoHash=${encodeURIComponent(infoHash)}&ensure=1`);
           if (res.ok) {
             const status = await res.json();
             // As soon as torrent metadata is ready (pieceCount > 0), unblock the
@@ -1950,8 +1950,14 @@ export default function Player({
     }
 
     // If native direct playback of a torrent fails with DECODE (3) or
-    // SRC_NOT_SUPPORTED (4), automatically promote to server transcode
-    // preserving current position so FFmpeg remuxes/repairs the stream cleanly.
+    // SRC_NOT_SUPPORTED (4), only promote to server transcode when the container
+    // or codecs are NOT confirmed browser-native (otherwise a transient 202/range
+    // stall on a faststart H.264/AAC MP4 would lock into unseekable FFmpeg).
+    const nativeContainerOk = !isNonNativeFormat(currentVideo?.title);
+    const knownNativeVideo = vcodec && ['h264', 'vp8', 'vp9', 'av1'].includes(vcodec.toLowerCase());
+    const knownNativeAudio = acodec && ['aac', 'mp3', 'opus', 'vorbis'].includes(acodec.toLowerCase());
+    const confirmedNativeMp4 = nativeContainerOk && knownNativeVideo && knownNativeAudio && !needsTranscode;
+
     if (
       isTorrent &&
       torrentPlayerMode === 'server' &&
@@ -1959,7 +1965,8 @@ export default function Player({
       (video.error.code === 3 || video.error.code === 4) &&
       !isTranscodedPlayback(video) &&
       !hlsActiveRef.current &&
-      !forceServerTranscode
+      !forceServerTranscode &&
+      !confirmedNativeMp4
     ) {
       const resumePos = Number.isFinite(video.currentTime) && video.currentTime > 1 ? video.currentTime : 0;
       if (resumePos > 0) recoveryTimeRef.current = resumePos;

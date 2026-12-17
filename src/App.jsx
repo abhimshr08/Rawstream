@@ -1116,7 +1116,8 @@ export default function App() {
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const response = await fetchWithTunnel(`${apiBaseUrl}/api/torrent/info?torrentUrl=${encodeURIComponent(magnetUri)}`, {
+      const base = (backendUrlRef.current || apiBaseUrl || '').trim().replace(/\/$/, '');
+      const response = await fetchWithTunnel(`${base}/api/torrent/info?torrentUrl=${encodeURIComponent(magnetUri)}`, {
         signal: controller.signal
       });
 
@@ -1145,13 +1146,14 @@ export default function App() {
 
   // Poll the backend until the torrent metadata is resolved (piece count > 0),
   // then retry fetchTorrentInfo. Returns the resolved info or null on timeout.
-  const waitForTorrentReady = async (infoHash, maxWaitMs = 120000, onStatus = null, isStale = null) => {
+  const waitForTorrentReady = async (infoHash, maxWaitMs = 120000, onStatus = null, isStale = null, magnetForRetry = null) => {
     const start = Date.now();
     const interval = 2500;
     while (Date.now() - start < maxWaitMs) {
       if (isStale && isStale()) return null;
       try {
-        const res = await fetchWithTunnel(`${apiBaseUrl}/api/torrent/status?infoHash=${encodeURIComponent(infoHash)}`);
+        const base = (backendUrlRef.current || apiBaseUrl || '').trim().replace(/\/$/, '');
+        const res = await fetchWithTunnel(`${base}/api/torrent/status?infoHash=${encodeURIComponent(infoHash)}&ensure=1`);
         if (isStale && isStale()) return null;
         if (res.ok) {
           const data = await res.json();
@@ -1159,7 +1161,7 @@ export default function App() {
           if (data.pieceCount && data.pieceCount > 0) {
             // Metadata resolved — retry info endpoint for full payload
             return await fetchTorrentInfo(
-              `magnet:?xt=urn:btih:${infoHash}`,
+              magnetForRetry || `magnet:?xt=urn:btih:${infoHash}`,
               10000
             );
           }
@@ -1350,7 +1352,14 @@ export default function App() {
       }
 
       if ((!initialInfo.files || initialInfo.files.length === 0) && magnetUri) {
-        const noBackend = isOfflineMode || (isStaticHost() && !apiBaseUrl) || backendReachable === false;
+        let waitBase = 0;
+        while (!backendUrlResolvedRef.current && waitBase < 30) {
+          await new Promise((r) => setTimeout(r, 100));
+          waitBase++;
+        }
+        if (isStale()) return;
+        const resolvedBase = (backendUrlRef.current || apiBaseUrl || '').trim().replace(/\/$/, '');
+        const noBackend = isOfflineMode || (isStaticHost() && !resolvedBase) || backendReachable === false;
         const infoPromise = noBackend
           ? Promise.resolve(null)
           : fetchTorrentInfo(magnetUri, 40000);
@@ -1372,7 +1381,8 @@ export default function App() {
                   name: statusData.name || initialInfo.name || prev?.name || 'Torrent stream',
                 }));
               },
-              isStale
+              isStale,
+              magnetUri
             );
             if (isStale()) return;
             if (resolved && resolved.infoHash === initialInfo.infoHash) {

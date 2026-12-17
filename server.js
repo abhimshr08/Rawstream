@@ -432,16 +432,29 @@ function ensureMagnetTrackers(magnet) {
 }
 
 function cleanOldTorrents() {
-  const MAX_TORRENTS = 3;
+  const MAX_TORRENTS = 8;
   if (activeTorrents.size <= MAX_TORRENTS) return;
 
+  const now = Date.now();
   let oldestKey = null;
   let oldestTime = Infinity;
+  // Pass 1: protect actively streaming torrents AND newly-added torrents still resolving metadata
   for (const [key, value] of activeTorrents.entries()) {
     if (value.torrent?._activeStreamCount > 0) continue;
+    if (!value.torrent?.ready && now - value.lastAccessed < 90000) continue;
     if (value.lastAccessed < oldestTime) {
       oldestTime = value.lastAccessed;
       oldestKey = key;
+    }
+  }
+  // Pass 2: if still over cap with only non-streaming entries, fall back to idle ready entries
+  if (!oldestKey) {
+    for (const [key, value] of activeTorrents.entries()) {
+      if (value.torrent?._activeStreamCount > 0) continue;
+      if (value.lastAccessed < oldestTime) {
+        oldestTime = value.lastAccessed;
+        oldestKey = key;
+      }
     }
   }
   if (!oldestKey) {
@@ -646,10 +659,26 @@ function extractInfoHash(source) {
       const trimmed = source.trim();
       // Raw infoHash
       if (/^[a-fA-F0-9]{40}$/.test(trimmed)) return trimmed.toLowerCase();
-      // Magnet URI — read the btih directly (parseTorrent is async for magnets)
+      // Magnet URI — read the btih directly (supports both 40-char hex and 32-char Base32)
       const match = trimmed.match(/xt=urn:btih:([a-zA-Z0-9]+)/i);
-      if (match && /^[a-fA-F0-9]{40}$/.test(match[1])) {
-        return match[1].toLowerCase();
+      if (match) {
+        const rawHash = match[1];
+        if (/^[a-fA-F0-9]{40}$/.test(rawHash)) {
+          return rawHash.toLowerCase();
+        }
+        if (/^[a-zA-Z2-7]{32}$/.test(rawHash)) {
+          const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+          let bits = '';
+          for (const ch of rawHash.toUpperCase()) {
+            const val = alphabet.indexOf(ch);
+            if (val !== -1) bits += val.toString(2).padStart(5, '0');
+          }
+          let hex = '';
+          for (let i = 0; i + 4 <= bits.length; i += 4) {
+            hex += parseInt(bits.substring(i, i + 4), 2).toString(16);
+          }
+          if (/^[a-f0-9]{40}$/.test(hex)) return hex;
+        }
       }
       return null;
     }
@@ -3048,8 +3077,22 @@ app.get('/api/torrent/stream', async (req, res) => {
           return;
         }
       } else {
-        res.status(202).json({ status: 'adding', infoHash: hash });
-        return;
+        // Wait briefly for cold/re-adding torrents so <video> receives actual media bytes
+        // instead of an immediate 202 JSON payload that fires MEDIA_ERR_SRC_NOT_SUPPORTED.
+        const waitStart = Date.now();
+        let clientClosed = false;
+        req.on('close', () => { clientClosed = true; });
+        while (!clientClosed && Date.now() - waitStart < 15000) {
+          await new Promise((r) => setTimeout(r, 250));
+          entry = activeTorrents.get(hash);
+          torrent = entry?.torrent;
+          if (torrent && torrent.ready) break;
+        }
+        if (clientClosed) return;
+        if (!torrent || !torrent.ready) {
+          res.status(202).json({ status: 'adding', infoHash: hash });
+          return;
+        }
       }
     }
 
@@ -3122,6 +3165,7 @@ app.get('/api/torrent/stream', async (req, res) => {
     // continuous stream, so they keep the full range but get a bounded sliding
     // download window instead.
     const MAX_BROWSER_CHUNK = 32 * 1024 * 1024; // 32MB per browser response
+    const MAX_INITIAL_BROWSER_CHUNK = 8 * 1024 * 1024; // 8MB fast start for cold initial byte=0- requests
     const LOOKAHEAD_BYTES = 64 * 1024 * 1024;   // keep ~64MB queued ahead
     // ffprobe is advisory (codecs/duration): it must never out-prioritise the
     // bytes the player is waiting for, or a cold start slows down while the
@@ -3158,17 +3202,61 @@ app.get('/api/torrent/stream', async (req, res) => {
     requestedEnd = Math.min(requestedEnd, file.length - 1);
     if (requestedEnd < start) requestedEnd = file.length - 1;
 
-    let servedEnd = requestedEnd;
-    if (rangeHeader && !isFfmpeg) {
-      const wantsWholeRest = !explicitEnd || (requestedEnd - start + 1) > MAX_BROWSER_CHUNK;
-      if (wantsWholeRest) {
-        servedEnd = Math.min(requestedEnd, start + MAX_BROWSER_CHUNK - 1);
-      }
-    }
-
     const fileOffset = file.offset || 0;
     const pieceLength = torrent.pieceLength || 1;
     const lastPiece = torrent.pieces.length - 1;
+    const fileStartPiece = Math.max(0, Math.floor(fileOffset / pieceLength));
+    const fileEndPiece = Math.max(0, Math.min(lastPiece, Math.floor((fileOffset + file.length - 1) / pieceLength)));
+    const fileExt = path.extname(file.name).toLowerCase();
+    const needsEndPieces = ['.mp4', '.mkv', '.avi', '.mov', '.webm'].includes(fileExt);
+    const indexNeededToStart = ['.mp4', '.mov'].includes(fileExt);
+    const endPieceMissing = !(torrent.bitfield && torrent.bitfield.get(fileEndPiece));
+
+    // Check MP4 faststart layout before committing Content-Range / Content-Length so
+    // non-faststart MP4s finish the opening bytes=0- quickly and seek straight to moov.
+    let moovEndPiece = null;
+    const isMp4OrMov = ['.mp4', '.mov'].includes(fileExt);
+    const isInitialRequest = !rangeHeader || (rangeHeader.startsWith('bytes=0') && !explicitEnd);
+
+    if (isMp4OrMov && isInitialRequest && start === 0) {
+      if (torrent._rsMp4Layout) {
+        const layout = torrent._rsMp4Layout;
+        if (!layout.faststart && layout.moovOffset != null && layout.moovOffset > 64 * 1024) {
+          moovEndPiece = Math.max(0, Math.min(fileEndPiece, Math.floor((fileOffset + layout.moovOffset) / pieceLength)));
+          console.log(`[TorrentStream] Cached MP4 layout: moov at byte ${layout.moovOffset}, piece ${moovEndPiece}`);
+        }
+      } else {
+        console.log('[TorrentStream] No cached MP4 layout — reading header to check for faststart...');
+        const headerBuf = await new Promise((resolve) => {
+          readTorrentRange(torrent, fileOffset, 64 * 1024, resolve);
+        });
+        if (headerBuf) {
+          const layout = parseMp4Layout(headerBuf);
+          if (layout) {
+            torrent._rsMp4Layout = layout;
+            if (!layout.faststart && layout.moovOffset != null && layout.moovOffset > 64 * 1024) {
+              moovEndPiece = Math.max(0, Math.min(fileEndPiece, Math.floor((fileOffset + layout.moovOffset) / pieceLength)));
+              console.log(`[TorrentStream] MP4 layout detected: moov at byte ${layout.moovOffset}, piece ${moovEndPiece} (NOT faststart)`);
+            } else if (layout.faststart) {
+              console.log('[TorrentStream] MP4 is faststart (moov at front)');
+            }
+          }
+        }
+      }
+    }
+
+    let servedEnd = requestedEnd;
+    if (rangeHeader && !isFfmpeg) {
+      const isOpenInitial = start === 0 && !explicitEnd;
+      const chunkCap = (isOpenInitial && moovEndPiece != null)
+        ? 512 * 1024
+        : (isOpenInitial ? MAX_INITIAL_BROWSER_CHUNK : MAX_BROWSER_CHUNK);
+      const wantsWholeRest = !explicitEnd || (requestedEnd - start + 1) > chunkCap;
+      if (wantsWholeRest) {
+        servedEnd = Math.min(requestedEnd, start + chunkCap - 1);
+      }
+    }
+
     const absStart = fileOffset + start;
     const absServedEnd = fileOffset + servedEnd;
     const startPiece = Math.max(0, Math.min(lastPiece, Math.floor(absStart / pieceLength)));
@@ -3186,57 +3274,6 @@ app.get('/api/torrent/stream', async (req, res) => {
       res.status(200);
       res.setHeader('Content-Length', file.length - start);
       console.log(`[TorrentStream] Full stream from byte ${start}${isFfmpeg ? ' (ffmpeg)' : ''}`);
-    }
-
-    // ── Piece selection order ─────────────────────────────────────────────────
-    // What the player needs first must be requested first. The container index
-    // (MP4 moov / MKV cues) is fetched afterwards: for MP4 without faststart it
-    // is needed to start, but for MKV/AVI/WebM it is only needed for seeks and
-    // used to compete with the opening frames on every cold start.
-    const fileStartPiece = Math.max(0, Math.floor(fileOffset / pieceLength));
-    const fileEndPiece = Math.max(0, Math.min(lastPiece, Math.floor((fileOffset + file.length - 1) / pieceLength)));
-    const fileExt = path.extname(file.name).toLowerCase();
-    const needsEndPieces = ['.mp4', '.mkv', '.avi', '.mov', '.webm'].includes(fileExt);
-    const indexNeededToStart = ['.mp4', '.mov'].includes(fileExt);
-    const endPieceMissing = !(torrent.bitfield && torrent.bitfield.get(fileEndPiece));
-
-    // ── Faststart detection for MP4/MOV ───────────────────────────────────────
-    // If the file is MP4/MOV and we're at the start (bytes=0-), check if moov is at the end.
-    // If so, redirect to transcoding which will remux with faststart. This is the only
-    // reliable way to play non-faststart MP4s in browsers without making the browser
-    // download the entire file first.
-    let moovEndPiece = null;
-    const isMp4OrMov = ['.mp4', '.mov'].includes(fileExt);
-    const isInitialRequest = !rangeHeader || (rangeHeader.startsWith('bytes=0') && !explicitEnd);
-
-    if (isMp4OrMov && isInitialRequest && start === 0) {
-      // Check if moov layout is already cached on the torrent
-      if (torrent._rsMp4Layout) {
-        const layout = torrent._rsMp4Layout;
-        if (!layout.faststart && layout.moovOffset != null && layout.moovOffset > 64 * 1024) {
-          // moov is at the end — calculate which piece it falls in
-          moovEndPiece = Math.max(0, Math.min(fileEndPiece, Math.floor((fileOffset + layout.moovOffset) / pieceLength)));
-          console.log(`[TorrentStream] Cached MP4 layout: moov at byte ${layout.moovOffset}, piece ${moovEndPiece}`);
-        }
-      } else {
-        // No cached layout — read first 64KB synchronously to find moov
-        console.log('[TorrentStream] No cached MP4 layout — reading header to check for faststart...');
-        const headerBuf = await new Promise((resolve) => {
-          readTorrentRange(torrent, fileOffset, 64 * 1024, resolve);
-        });
-        if (headerBuf) {
-          const layout = parseMp4Layout(headerBuf);
-          if (layout) {
-            torrent._rsMp4Layout = layout; // cache for subsequent requests
-            if (!layout.faststart && layout.moovOffset != null && layout.moovOffset > 64 * 1024) {
-              moovEndPiece = Math.max(0, Math.min(fileEndPiece, Math.floor((fileOffset + layout.moovOffset) / pieceLength)));
-              console.log(`[TorrentStream] MP4 layout detected: moov at byte ${layout.moovOffset}, piece ${moovEndPiece} (NOT faststart)`);
-            } else if (layout.faststart) {
-              console.log('[TorrentStream] MP4 is faststart (moov at front)');
-            }
-          }
-        }
-      }
     }
 
     // Create the read stream FIRST and drop FileIterator's whole-file selection
