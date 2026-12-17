@@ -3028,20 +3028,49 @@ body.is-fullscreen-active {
   stroke-width: 1;
 }
 
+.film-leader-sweep-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 50%;
+  will-change: transform;
+  pointer-events: none;
+}
+
 .film-leader-sweep {
-  fill: rgba(255, 196, 107, 0.24);
+  fill: rgba(255, 196, 107, 0.28);
+  transform-box: view-box;
   transform-origin: 40px 40px;
 }
 
 @keyframes leaderSweep {
+  from {
+    transform: rotate(0deg);
+  }
   to {
     transform: rotate(360deg);
   }
 }
 
+@keyframes leaderPulse {
+  0%, 100% {
+    opacity: 0.3;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  body:not(.reduce-motion) .film-leader:not(.is-reduced) .film-leader-sweep {
+  body:not(.reduce-motion) .film-leader:not(.is-reduced) .film-leader-sweep-svg {
     animation: leaderSweep 1.2s linear infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body:not(.reduce-motion) .film-leader:not(.is-reduced) .film-leader-sweep {
+    animation: leaderPulse 1.6s ease-in-out infinite;
   }
 }
 

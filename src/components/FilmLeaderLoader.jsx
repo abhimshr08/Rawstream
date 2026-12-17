@@ -37,6 +37,8 @@ export default function FilmLeaderLoader({ isTorrent = false, torrentStats = nul
           <circle cx="40" cy="40" r="34" className="film-leader-ring" />
           <line x1="40" y1="4" x2="40" y2="76" className="film-leader-cross" />
           <line x1="4" y1="40" x2="76" y2="40" className="film-leader-cross" />
+        </svg>
+        <svg viewBox="0 0 80 80" className="film-leader-sweep-svg">
           <path d="M40 40 L40 6 A34 34 0 0 1 74 40 Z" className="film-leader-sweep" />
         </svg>
         <span className="film-leader-mark tabular">●</span>

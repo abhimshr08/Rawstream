@@ -2113,7 +2113,7 @@ export default function Player({
   const isTouchDevice = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
 
   // iOS: detect standalone (PWA) mode
-  const isIOS = typeof navigator !== 'undefined' && /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const isIOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
   const isStandalone = typeof navigator !== 'undefined' && navigator.standalone === true;
   const [showPWAHint, setShowPWAHint] = useState(false);
 
@@ -3185,7 +3185,7 @@ export default function Player({
           id="video-element"
           preload="auto"
           playsInline
-          crossOrigin="use-credentials"
+          crossOrigin={isIOS ? undefined : 'anonymous'}
           referrerPolicy="no-referrer"
           style={{ ...getVideoStyles(), cursor: 'pointer' }}
           onPlay={handlePlay}

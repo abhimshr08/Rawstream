@@ -31,9 +31,19 @@
 <body>
   <div id="root"></div>
   <script>
-    // Register the range-cache Service Worker for torrent stream byte caching
+    // Register the range-cache Service Worker for torrent stream byte caching (skip on iOS WebKit,
+    // where SW interception of 206 video Range requests stalls AVFoundation/CoreMedia playback).
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
+        const ua = navigator.userAgent || '';
+        const isIOS = /iPhone|iPad|iPod/i.test(ua)
+          || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        if (isIOS) {
+          navigator.serviceWorker.getRegistrations()
+            .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+            .catch(() => {});
+          return;
+        }
         const swPath = window.location.pathname.endsWith('/')
           ? `${window.location.pathname}sw-range-cache.js`
           : `${window.location.pathname.substring(0, window.location.pathname.lastIndexOf('/') + 1)}sw-range-cache.js`;

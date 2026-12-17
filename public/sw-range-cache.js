@@ -10,7 +10,7 @@
  *   so the UI can visualize which portions of the video are cached.
  */
 
-const CACHE_NAME = 'torrent-range-cache-v3';
+const CACHE_NAME = 'torrent-range-cache-v4';
 const MAX_CACHE_SIZE_BYTES = 512 * 1024 * 1024; // 512 MB max cache per torrent
 
 // In-memory tracking of cached byte ranges per torrent stream key
@@ -147,6 +147,10 @@ function addCachedRange(streamKey, start, end) {
 }
 
 self.addEventListener('fetch', (event) => {
+  // Never intercept video Range requests on iOS WebKit (Safari / CriOS / FxiOS)
+  const ua = (self.navigator && self.navigator.userAgent) || '';
+  if (/iPhone|iPad|iPod/i.test(ua)) return;
+
   const url = event.request.url;
   const streamInfo = parseTorrentStreamUrl(url);
 
