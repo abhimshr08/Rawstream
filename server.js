@@ -240,10 +240,13 @@ async function getTorrentClient() {
           'dht.aelitis.com:6881'
         ]
       },
-      maxConns: 300,
-      // WebTorrent defaults to choking seeders, which makes some clients
-      // reciprocate by choking us. That stalls mid-file seeks on swarms made
-      // almost entirely of seeders (common for older movies).
+      // Keep router NAT tables healthy on home Wi-Fi: WebTorrent's stock 55-60 cap,
+      // TCP-only peers (utp: false avoids UDP floods), no outbound leecher seeding,
+      // and a modest upload cap to avoid uplink bufferbloat while browsing.
+      maxConns: 50,
+      utp: false,
+      seedOutgoingConnections: false,
+      uploadLimit: 128 * 1024,
       alwaysChokeSeeders: false,
       tracker: {
         rtcConfig: {
@@ -362,45 +365,25 @@ async function getTorrentClient() {
 }
 
 const DEFAULT_TRACKERS = [
-  // HTTP / HTTPS trackers (vital in Docker/cloud envs where UDP is blocked)
+  // HTTP / HTTPS trackers
   'http://tracker.opentrackr.org:1337/announce',
   'http://tracker.openbittorrent.com:80/announce',
-  'http://open.acgtracker.com:1096/announce',
-  'http://tracker.files.fm:6969/announce',
+  'http://p4p.arenabg.com:1337/announce',
   'https://tracker.gbitt.info/announce',
   'https://1337.abcvg.info/announce',
   'https://tracker.lilithraws.org/announce',
-  'https://tracker.tamerspace.org/announce',
-  'https://tracker.ren2.xyz:443/announce',
-  'http://p4p.arenabg.com:1337/announce',
-  'http://tracker.elisan.nu:6969/announce',
-  // Additional HTTP trackers for broader peer discovery
-  'http://tracker.bt4g.com:2095/announce',
-  'http://tracker2.itzmx.com:6961/announce',
-  'http://tracker.gbitt.info:80/announce',
-  'http://tracker.mywaifu.best:6969/announce',
-  'http://tracker1.bt.moack.co.kr:80/announce',
-  'http://tracker.renfei.net:8080/announce',
   'https://tracker.tamersunion.org/announce',
-  'https://tracker.yemekyedim.com/announce',
-  'https://tr.burnabyhighstar.com/announce',
-  'https://t1.hloli.org/announce',
-  // UDP trackers (attempted where allowed)
+  // UDP trackers
   'udp://tracker.opentrackr.org:1337/announce',
   'udp://open.stealth.si:80/announce',
   'udp://tracker.torrent.eu.org:451/announce',
   'udp://exodus.desync.com:6969/announce',
   'udp://open.demonii.com:1337/announce',
   'udp://tracker.openbittorrent.com:80/announce',
-  'udp://tracker.coppersurfer.tk:6969/announce',
-  'udp://tracker.leechers-paradise.org:6969/announce',
-  'udp://9.rarbg.to:2920/announce',
   // WebSocket trackers (WebTorrent compatible)
   'wss://tracker.openwebtorrent.com',
   'wss://tracker.btorrent.xyz',
-  'wss://tracker.fastcast.nz',
-  'wss://tracker.files.fm',
-  'wss://tracker.webtorrent.dev'
+  'wss://tracker.fastcast.nz'
 ];
 
 function ensureMagnetTrackers(magnet) {
@@ -480,6 +463,34 @@ function cleanOldTorrents() {
   }
 }
 
+const IDLE_TORRENT_UNLOAD_MS = 4 * 60 * 1000;
+const idleTorrentSweepTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [hash, entry] of activeTorrents.entries()) {
+    const t = entry?.torrent;
+    if (!t || t.destroyed) {
+      activeTorrents.delete(hash);
+      continue;
+    }
+    if ((t._activeStreamCount || 0) > 0) continue;
+    const hasActiveTranscode = [...activeTranscodes.values()].some(
+      (s) => s && !s.destroyed && s.infoHash === (t.infoHash || hash).toLowerCase()
+    );
+    if (hasActiveTranscode) continue;
+    if (now - (entry.lastAccessed || 0) < IDLE_TORRENT_UNLOAD_MS) continue;
+    activeTorrents.delete(hash);
+    if (t._focusTimer) {
+      clearInterval(t._focusTimer);
+      t._focusTimer = null;
+    }
+    console.log(`[TorrentManager] Unloading idle torrent from memory (pieces kept on disk): ${t.name || hash}`);
+    try {
+      t.destroy({ destroyStore: false });
+    } catch (e) { /* ignore */ }
+  }
+}, 60 * 1000);
+if (typeof idleTorrentSweepTimer.unref === 'function') idleTorrentSweepTimer.unref();
+
 function ensureFocusTimer(torrent) {
   if (!torrent || torrent.destroyed || torrent._focusTimer) return;
   torrent._focusTimer = setInterval(() => {
@@ -504,9 +515,9 @@ function focusActiveTorrent(torrent) {
       if (other.pieces?.length) {
         try { other.deselect(0, other.pieces.length - 1); } catch (e) {}
       }
-      // Trim wires on idle background torrents so sockets stay free for the active movie
-      if (Array.isArray(other.wires) && other.wires.length > 6) {
-        for (const w of other.wires.slice(6)) {
+      // Disconnect excess wires on idle background torrents so sockets stay free
+      if (Array.isArray(other.wires) && other.wires.length > 0) {
+        for (const w of other.wires.slice(0)) {
           try { w.destroy(); } catch (e) {}
         }
       }
@@ -2887,7 +2898,11 @@ app.get('/api/torrent/status', (req, res) => {
   }
 
   const { torrent } = entry;
-  entry.lastAccessed = Date.now();
+  // Refresh idle timer only while resolving metadata / requested via ensure=1;
+  // passive status polls must not keep an idle torrent swarming 24/7.
+  if (!torrent.ready || req.query.ensure === '1') {
+    entry.lastAccessed = Date.now();
+  }
 
   const wires = Array.isArray(torrent.wires) ? torrent.wires : [];
   const numSeeds = wires.filter((w) => w && w.isSeeder).length;
