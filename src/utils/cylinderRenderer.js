@@ -25,6 +25,7 @@ const FS_SRC = `
   precision mediump float;
   uniform sampler2D uTex;
   uniform float uShade;
+  uniform float uAlpha;
   varying vec2 vUv;
   varying float vDepth;
   void main() {
@@ -32,7 +33,7 @@ const FS_SRC = `
       vec4 col = texture2D(uTex, vUv);
       if (col.a < 0.02) discard;
       float light = mix(uShade, 1.0, clamp((vDepth + 0.25) / 1.4, 0.0, 1.0));
-      gl_FragColor = vec4(col.rgb * light, col.a);
+      gl_FragColor = vec4(col.rgb * light, col.a * uAlpha);
     } else {
       // Sample mirrored U for rounded silhouette mask + faint flipped artwork bleed
       vec4 flipped = texture2D(uTex, vec2(1.0 - vUv.x, vUv.y));
@@ -41,7 +42,7 @@ const FS_SRC = `
       vec3 paper = vec3(0.988, 0.984, 0.974);
       vec3 tint = mix(paper, flipped.rgb, 0.05);
       float backLight = mix(0.96, 1.0, clamp((vDepth + 1.2) / 1.2, 0.0, 1.0));
-      gl_FragColor = vec4(tint * backLight, flipped.a * 0.98);
+      gl_FragColor = vec4(tint * backLight, flipped.a * 0.98 * uAlpha);
     }
   }
 `;
@@ -187,6 +188,7 @@ export function createCylinderEngine(canvas) {
   const uCamZ = gl.getUniformLocation(prog, 'uCamZ');
   const uTex = gl.getUniformLocation(prog, 'uTex');
   const uShade = gl.getUniformLocation(prog, 'uShade');
+  const uAlpha = gl.getUniformLocation(prog, 'uAlpha');
 
   const vbo = gl.createBuffer();
   const textures = new Map();
@@ -214,7 +216,7 @@ export function createCylinderEngine(canvas) {
     return tex;
   }
 
-  function renderFrame({ width, height, radius, camZ, fovDeg, cardArc, cardHeight, slotAngle, scrollPos, cards }) {
+  function renderFrame({ width, height, radius, camZ, fovDeg, cardArc, cardHeight, slotAngle, scrollPos, cards, openProgress = 0, openingIdx = -1 }) {
     gl.viewport(0, 0, width, height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -272,33 +274,59 @@ export function createCylinderEngine(canvas) {
       return (ndcX * 0.5 + 0.5);
     };
 
+    const clampedOpen = Math.max(0, Math.min(1, openProgress));
+    const openEase = clampedOpen <= 0 ? 0 : 1 - Math.pow(1 - clampedOpen, 3);
+    const sideFade = clampedOpen <= 0 ? 1 : Math.max(0, 1 - clampedOpen / 0.55);
+
     for (const slot of drawList) {
       const tex = textures.get(slot.itemIdx);
       if (!tex) continue;
 
+      const isOpeningCenter = clampedOpen > 0 && (
+        openingIdx >= 0
+          ? slot.itemIdx === openingIdx && Math.abs(slot.delta) < 0.5
+          : Math.abs(slot.delta) < 0.35
+      );
+      const alpha = isOpeningCenter ? 1 : sideFade;
+      if (alpha <= 0.01) continue;
+
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.uniform1f(uShade, Math.abs(slot.delta) < 0.25 ? 0.97 : 0.88);
+      const baseShade = Math.abs(slot.delta) < 0.25 ? 0.97 : 0.88;
+      gl.uniform1f(uShade, isOpeningCenter ? baseShade + (1.0 - baseShade) * openEase : baseShade);
+      gl.uniform1f(uAlpha, alpha);
 
-      const startA = slot.angle - cardArc / 2;
-      const endA = slot.angle + cardArc / 2;
+      const angleShift = (!isOpeningCenter && openEase > 0)
+        ? Math.sign(slot.angle || 1) * 0.16 * openEase
+        : 0;
+      const startA = slot.angle + angleShift - cardArc / 2;
+      const endA = slot.angle + angleShift + cardArc / 2;
+      const arcLen = radius * cardArc;
+      const flatW = arcLen * 1.24;
+      const flatHalfH = halfH * 1.06;
+      const curHalfH = isOpeningCenter ? halfH + (flatHalfH - halfH) * openEase : halfH;
+      const zFlat = radius + 0.38;
+
       let ptr = 0;
       for (let seg = 0; seg <= SEGS; seg += 1) {
         const u = seg / SEGS;
         const a = startA + u * (endA - startA);
-        const x = radius * Math.sin(a);
-        const z = radius * Math.cos(a);
+        const xCyl = radius * Math.sin(a);
+        const zCyl = radius * Math.cos(a);
+        const xFlat = (u - 0.5) * flatW;
+        const x = isOpeningCenter ? xCyl + (xFlat - xCyl) * openEase : xCyl;
+        const z = isOpeningCenter ? zCyl + (zFlat - zCyl) * openEase : zCyl;
 
         // Top vertex (v = 0)
         vertBuf[ptr++] = x;
-        vertBuf[ptr++] = halfH;
+        vertBuf[ptr++] = curHalfH;
         vertBuf[ptr++] = z;
         vertBuf[ptr++] = u;
         vertBuf[ptr++] = 0;
 
         // Bottom vertex (v = 1)
         vertBuf[ptr++] = x;
-        vertBuf[ptr++] = -halfH;
+        vertBuf[ptr++] = -curHalfH;
         vertBuf[ptr++] = z;
         vertBuf[ptr++] = u;
         vertBuf[ptr++] = 1;

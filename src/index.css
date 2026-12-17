@@ -4854,3 +4854,10 @@ body.is-fullscreen-active {
     bottom: 26.5%;
   }
 }
+
+.cylinder-stage.is-opening .cylinder-center-overlay,
+.cylinder-stage.is-opening .cylinder-nav-btn {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.18s ease;
+}

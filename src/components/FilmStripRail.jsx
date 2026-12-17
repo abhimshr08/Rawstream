@@ -86,6 +86,10 @@ export default function FilmStripRail({
   const scrollPosRef = useRef(0);
   const targetIndexRef = useRef(0);
   const touchStartXRef = useRef(null);
+  const openingRef = useRef({ active: false, startTime: 0, item: null, idx: -1, fallbackTimer: null });
+  const [isOpening, setIsOpening] = useState(false);
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
   const loadedImgsRef = useRef(new Map());
   const failedUrlsRef = useRef(new Set());
   const [, setLoadedTick] = useState(0);
@@ -244,6 +248,14 @@ export default function FilmStripRail({
       const isMobile = cssW <= 640;
 
       // 6-slot 360° ring (60° spacing = Math.PI/3) so back-facing cards render behind in the gaps
+      let openProgress = 0;
+      let openingIdx = -1;
+      const openState = openingRef.current;
+      if (openState.active) {
+        openProgress = Math.min(1, Math.max(0.001, (now - openState.startTime) / 380));
+        openingIdx = openState.idx;
+      }
+
       const res = engine.renderFrame({
         width: w,
         height: h,
@@ -255,8 +267,19 @@ export default function FilmStripRail({
         slotAngle: Math.PI / 3,
         scrollPos: scrollPosRef.current,
         cards: items,
+        openProgress,
+        openingIdx,
       });
       hitBoxesRef.current = res.hitBoxes;
+
+      if (openState.active && openProgress >= 1) {
+        const chosen = openState.item;
+        if (openState.fallbackTimer) clearTimeout(openState.fallbackTimer);
+        openingRef.current = { active: false, startTime: 0, item: null, idx: -1, fallbackTimer: null };
+        setIsOpening(false);
+        onSelectRef.current?.(chosen);
+        return;
+      }
 
       // Position < and > arrows dynamically dead-center between the posters on any monitor width
       if (!isMobile) {
@@ -295,6 +318,8 @@ export default function FilmStripRail({
     return () => {
       alive = false;
       if (rafId) cancelAnimationFrame(rafId);
+      if (openingRef.current.fallbackTimer) clearTimeout(openingRef.current.fallbackTimer);
+      openingRef.current = { active: false, startTime: 0, item: null, idx: -1, fallbackTimer: null };
       document.removeEventListener('visibilitychange', onVis);
       engine.destroy();
       engineRef.current = null;
@@ -363,7 +388,35 @@ export default function FilmStripRail({
   if (items.length === 0) return null;
 
   const stepCarousel = (delta) => {
+    if (openingRef.current.active) return;
     setActiveIndex((prev) => (prev + delta + items.length) % items.length);
+  };
+
+  const triggerOpenTransition = (item, idx) => {
+    if (!item || openingRef.current.active) return;
+    if (isFlat || reduceMotion || !engineRef.current) {
+      onSelect?.(item);
+      return;
+    }
+    const targetIdx = typeof idx === 'number' && idx >= 0 ? idx : activeIndex;
+    setActiveIndex(targetIdx);
+    targetIndexRef.current = targetIdx;
+    scrollPosRef.current = targetIdx;
+    const fallbackTimer = setTimeout(() => {
+      if (!openingRef.current.active) return;
+      const chosen = openingRef.current.item;
+      openingRef.current = { active: false, startTime: 0, item: null, idx: -1, fallbackTimer: null };
+      setIsOpening(false);
+      onSelectRef.current?.(chosen);
+    }, 520);
+    openingRef.current = {
+      active: true,
+      startTime: performance.now(),
+      item,
+      idx: targetIdx,
+      fallbackTimer,
+    };
+    setIsOpening(true);
   };
 
   const activeItem = items[activeIndex] || items[0];
@@ -373,6 +426,7 @@ export default function FilmStripRail({
   const activeResume = formatResume(activeItem?.progress);
 
   const handleCanvasClick = (e) => {
+    if (openingRef.current.active) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -382,7 +436,7 @@ export default function FilmStripRail({
     if (!hit) return;
 
     if (Math.abs(hit.delta) < 0.25) {
-      onSelect(items[hit.idx]);
+      triggerOpenTransition(items[hit.idx], hit.idx);
     } else {
       setActiveIndex(hit.idx);
     }
@@ -409,7 +463,7 @@ export default function FilmStripRail({
     >
       {!isFlat ? (
         <div
-          className="cylinder-stage cylinder-webgl-stage"
+          className={`cylinder-stage cylinder-webgl-stage ${isOpening ? 'is-opening' : ''}`}
           role="region"
           aria-label="Continue watching carousel"
           onTouchStart={handleTouchStart}
@@ -427,7 +481,7 @@ export default function FilmStripRail({
               type="button"
               className="cylinder-center-overlay"
               aria-label={`Play ${cleanMovieTitle(activeItem.title)}`}
-              onClick={() => onSelect(activeItem)}
+              onClick={() => triggerOpenTransition(activeItem, activeIndex)}
             >
               <span className="cylinder-play-circle" aria-hidden="true">
                 <Play size={18} fill="currentColor" />
