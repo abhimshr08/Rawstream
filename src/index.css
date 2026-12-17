@@ -4824,3 +4824,33 @@ body.is-fullscreen-active {
   .cylinder-nav-prev { left: 0.35rem !important; }
   .cylinder-nav-next { right: 0.35rem !important; }
 }
+
+/* Vertically center the 3D carousel in the mid-viewport between header and footer */
+.main-layout:has(.film-strip-section.is-cylindrical) {
+  margin: 0 auto !important;
+  align-items: center;
+}
+.main-layout:has(.film-strip-section.is-cylindrical) .player-panel {
+  padding: 0 !important;
+  gap: 0 !important;
+}
+.main-layout:has(.film-strip-section.is-cylindrical) .player-stage-row:has(.player-container.is-empty) {
+  display: none;
+}
+.cylinder-stage.cylinder-webgl-stage {
+  height: clamp(440px, calc(100vh - 150px), 640px) !important;
+  min-height: 440px !important;
+}
+@media (max-width: 640px) {
+  .main-layout:has(.film-strip-section.is-cylindrical) {
+    margin: 0 auto !important;
+  }
+  .cylinder-stage.cylinder-webgl-stage {
+    height: clamp(400px, calc(var(--vh, 1vh) * 100 - 150px), 560px) !important;
+    min-height: 400px !important;
+  }
+  .cylinder-center-overlay {
+    width: 224px;
+    bottom: 26.5%;
+  }
+}
