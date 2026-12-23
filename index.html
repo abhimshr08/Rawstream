@@ -39,8 +39,17 @@
         const isIOS = /iPhone|iPad|iPod/i.test(ua)
           || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
         if (isIOS) {
+          const hadController = Boolean(navigator.serviceWorker.controller);
           navigator.serviceWorker.getRegistrations()
-            .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+            .then((regs) => {
+              if (!regs.length) return;
+              return Promise.all(regs.map((r) => r.unregister())).then(() => {
+                if (hadController && !sessionStorage.getItem('rs_sw_cleared')) {
+                  sessionStorage.setItem('rs_sw_cleared', '1');
+                  window.location.reload();
+                }
+              });
+            })
             .catch(() => {});
           return;
         }

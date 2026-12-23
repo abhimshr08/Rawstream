@@ -243,8 +243,8 @@ async function getTorrentClient() {
       // Keep router NAT tables healthy on home Wi-Fi: WebTorrent's stock 55-60 cap,
       // TCP-only peers (utp: false avoids UDP floods), no outbound leecher seeding,
       // and a modest upload cap to avoid uplink bufferbloat while browsing.
-      maxConns: 50,
-      utp: false,
+      maxConns: 80,
+      utp: true,
       seedOutgoingConnections: false,
       uploadLimit: 128 * 1024,
       alwaysChokeSeeders: false,
@@ -3229,9 +3229,11 @@ app.get('/api/torrent/stream', async (req, res) => {
 
     // Check MP4 faststart layout before committing Content-Range / Content-Length so
     // non-faststart MP4s finish the opening bytes=0- quickly and seek straight to moov.
+    // iOS WebKit (AVFoundation) sends explicit end = file.length - 1 instead of open-ended bytes=0-.
+    const isFullOpenRange = !explicitEnd || requestedEnd >= file.length - 1;
     let moovEndPiece = null;
     const isMp4OrMov = ['.mp4', '.mov'].includes(fileExt);
-    const isInitialRequest = !rangeHeader || (rangeHeader.startsWith('bytes=0') && !explicitEnd);
+    const isInitialRequest = !rangeHeader || (start === 0 && isFullOpenRange);
 
     if (isMp4OrMov && isInitialRequest && start === 0) {
       if (torrent._rsMp4Layout) {
@@ -3262,7 +3264,7 @@ app.get('/api/torrent/stream', async (req, res) => {
 
     let servedEnd = requestedEnd;
     if (rangeHeader && !isFfmpeg) {
-      const isOpenInitial = start === 0 && !explicitEnd;
+      const isOpenInitial = start === 0 && isFullOpenRange;
       const chunkCap = (isOpenInitial && moovEndPiece != null)
         ? 512 * 1024
         : (isOpenInitial ? MAX_INITIAL_BROWSER_CHUNK : MAX_BROWSER_CHUNK);
