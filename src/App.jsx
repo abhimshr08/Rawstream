@@ -72,7 +72,7 @@ async function fetchRuntimeConfig() {
   } catch (e) {
     console.warn('[RawStream] Failed to load runtime-config.json:', e.message);
   }
-  return { tailscaleUrl: 'https://abhisheks-macbook-air.tail01d1f3.ts.net' };
+  return { tailscaleUrl: 'https://rawstream-edge.abhimshr08.workers.dev' };
 }
 
 async function resolveBackendUrl() {
@@ -103,7 +103,7 @@ async function resolveBackendUrl() {
     // https://abhimshr08.github.io/Rawstream/ with no ?api= parameter.
     // Loaded from runtime-config.json at startup to prevent minifier removal.
     const config = await fetchRuntimeConfig();
-    return config.tailscaleUrl || 'https://abhisheks-macbook-air.tail01d1f3.ts.net';
+    return config.edgeUrl || config.tailscaleUrl || 'https://rawstream-edge.abhimshr08.workers.dev';
   }
 
   // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.

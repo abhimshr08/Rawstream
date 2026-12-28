@@ -1,0 +1,12 @@
+name = "rawstream-edge"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "5b115f1103534b05a1981ab3c149d807"
+
+[vars]
+ADMIN_USERNAME = "admin"
+TORRENT_BACKEND_URL = "https://abhisheks-macbook-air.tail01d1f3.ts.net"

@@ -1,0 +1,622 @@
+import crypto from 'node:crypto';
+import { Client } from 'pg';
+
+const SCRYPT_KEYLEN = 64;
+const MAX_SESSIONS_PER_USER = 5;
+const DUMMY_USER = {
+  username: '__dummy__',
+  salt: '00000000000000000000000000000000',
+  passwordHash: '0'.repeat(128),
+  passwordAlgo: 'scrypt'
+};
+
+const ALLOWED_ORIGINS = [
+  'https://abhimshr08.github.io',
+  'http://localhost:5173',
+  'http://localhost:3000',
+  'http://127.0.0.1:5173',
+  'http://127.0.0.1:3000'
+];
+
+function corsHeaders(request) {
+  const origin = request.headers.get('Origin') || '';
+  const allowOrigin =
+    ALLOWED_ORIGINS.includes(origin) || origin.endsWith('.ts.net')
+      ? origin
+      : '*';
+
+  return {
+    'Access-Control-Allow-Origin': allowOrigin,
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Auth-Token, Range, ngrok-skip-browser-warning',
+    'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, Retry-After',
+    'Vary': 'Origin'
+  };
+}
+
+function jsonResponse(request, data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json',
+      ...corsHeaders(request),
+      ...extraHeaders
+    }
+  });
+}
+
+function constantTimeEqualHex(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ba = Buffer.from(a, 'hex');
+  const bb = Buffer.from(b, 'hex');
+  if (ba.length === 0 || ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
+  const passwordHash = crypto.scryptSync(password, salt, SCRYPT_KEYLEN).toString('hex');
+  return { salt, passwordHash, passwordAlgo: 'scrypt' };
+}
+
+function verifyPassword(user, password) {
+  if (typeof password !== 'string' || password.length === 0 || password.length > 4096) return false;
+  if (user.passwordAlgo === 'scrypt' && user.salt && user.passwordHash) {
+    const computed = crypto.scryptSync(password, user.salt, SCRYPT_KEYLEN).toString('hex');
+    return constantTimeEqualHex(computed, user.passwordHash);
+  }
+  if (user.salt && user.passwordHash) {
+    const computed = crypto.createHash('sha256').update(password + user.salt).digest('hex');
+    return constantTimeEqualHex(computed, user.passwordHash);
+  }
+  if (user.password) {
+    const computedOld = crypto.createHash('sha256').update(password).digest('hex');
+    return constantTimeEqualHex(user.password, computedOld);
+  }
+  return false;
+}
+
+async function withDb(env, fn) {
+  let client;
+  if (env.HYPERDRIVE) {
+    client = new Client({
+      connectionString: env.HYPERDRIVE.connectionString
+    });
+  } else if (env.DATABASE_URL) {
+    client = new Client({
+      connectionString: env.DATABASE_URL,
+      ssl: { rejectUnauthorized: false }
+    });
+  } else {
+    throw new Error('DATABASE_URL / HYPERDRIVE binding is not configured');
+  }
+  await client.connect();
+  try {
+    return await fn(client);
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+async function readDoc(client, key, fallback = {}) {
+  const { rows } = await client.query(
+    'SELECT content FROM rawstream_private.documents WHERE key = $1',
+    [key]
+  );
+  if (!rows.length || !rows[0].content || typeof rows[0].content !== 'object') {
+    return fallback;
+  }
+  return rows[0].content;
+}
+
+async function writeDoc(client, key, content) {
+  await client.query(
+    `INSERT INTO rawstream_private.documents (key, content, updated_at)
+     VALUES ($1, $2::jsonb, now())
+     ON CONFLICT (key) DO UPDATE
+       SET content = EXCLUDED.content, updated_at = now()`,
+    [key, JSON.stringify(content)]
+  );
+}
+
+function getBearerToken(request) {
+  const auth = request.headers.get('Authorization') || '';
+  if (auth.startsWith('Bearer ')) return auth.slice(7).trim();
+  const xToken = request.headers.get('X-Auth-Token');
+  return xToken ? xToken.trim() : null;
+}
+
+function pruneSessionsForUser(sessionsObj, username, max = MAX_SESSIONS_PER_USER) {
+  const userEntries = Object.entries(sessionsObj)
+    .filter(([, s]) => s && s.username === username)
+    .sort((a, b) => (b[1].loginTime || 0) - (a[1].loginTime || 0));
+  for (let i = max; i < userEntries.length; i++) {
+    delete sessionsObj[userEntries[i][0]];
+  }
+}
+
+async function authenticateSession(client, request) {
+  const token = getBearerToken(request);
+  if (!token) return null;
+  const sessions = await readDoc(client, 'sessions.json', {});
+  const session = sessions[token];
+  if (!session || !session.username) return null;
+  return { token, session, sessions };
+}
+
+async function getGDriveDirectUrl(fileId) {
+  let currentUrl = `https://docs.google.com/uc?export=download&id=${fileId}`;
+  let cookie = '';
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+  };
+
+  for (let redirectCount = 0; redirectCount < 5; redirectCount++) {
+    const reqHeaders = { ...headers };
+    if (cookie) reqHeaders['Cookie'] = cookie;
+
+    const res = await fetch(currentUrl, { headers: reqHeaders, redirect: 'manual' });
+
+    const setCookie = res.headers.get('set-cookie');
+    if (setCookie) {
+      const cookieJar = {};
+      if (cookie) {
+        cookie.split(';').forEach(c => {
+          const idx = c.indexOf('=');
+          if (idx > 0) cookieJar[c.slice(0, idx).trim()] = c.slice(idx + 1).trim();
+        });
+      }
+      setCookie.split(',').forEach(raw => {
+        const part = raw.split(';')[0].trim();
+        const idx = part.indexOf('=');
+        if (idx > 0) cookieJar[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
+      });
+      cookie = Object.entries(cookieJar).map(([k, v]) => `${k}=${v}`).join('; ');
+    }
+
+    if ([301, 302, 303, 307, 308].includes(res.status)) {
+      const loc = res.headers.get('location');
+      if (!loc) throw new Error('Redirect without location header');
+      currentUrl = loc.startsWith('/') ? new URL(currentUrl).origin + loc : loc;
+      continue;
+    }
+
+    if (res.status === 404) throw new Error('NOT_FOUND');
+
+    if (res.status === 200 || res.status === 206) {
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('text/html')) {
+        const html = await res.text();
+        if (html.includes('quotaexceeded') || html.includes('Quota exceeded') || html.includes('Too many users')) {
+          throw new Error('QUOTA_EXCEEDED');
+        }
+        if (html.includes('sign in') || html.includes('Sign in') || html.includes('ACCESS_DENIED') || html.includes('private') || html.includes('access denied')) {
+          throw new Error('ACCESS_DENIED');
+        }
+        const confirmMatch = html.match(/name="confirm"\s+value="([^"]+)"/) || html.match(/confirm=([^&\s"]+)/);
+        const uuidMatch = html.match(/name="uuid"\s+value="([^"]+)"/) || html.match(/uuid=([^&\s"]+)/);
+        if (!confirmMatch || !uuidMatch) throw new Error('ACCESS_DENIED');
+        currentUrl = `https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=${confirmMatch[1]}&uuid=${uuidMatch[1]}`;
+        continue;
+      }
+      return { url: currentUrl, cookie };
+    }
+
+    throw new Error(`Unexpected status code: ${res.status}`);
+  }
+  throw new Error('Too many redirects');
+}
+
+function streamProxyResponse(request, upstreamRes) {
+  const outHeaders = new Headers(corsHeaders(request));
+  for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control']) {
+    const val = upstreamRes.headers.get(h);
+    if (val) outHeaders.set(h, val);
+  }
+  outHeaders.set('Accept-Ranges', 'bytes');
+  return new Response(upstreamRes.body, {
+    status: upstreamRes.status,
+    headers: outHeaders
+  });
+}
+
+export default {
+  async fetch(request, env) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders(request) });
+    }
+
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+
+    try {
+      // ─── Health & Config ───────────────────────────────────────────────────
+      if (pathname === '/api/health' && request.method === 'GET') {
+        let durable = false;
+        try {
+          await withDb(env, async (client) => {
+            await client.query('SELECT 1 FROM rawstream_private.documents LIMIT 1');
+            durable = true;
+          });
+        } catch (_) {
+          durable = false;
+        }
+        return jsonResponse(request, {
+          status: 'ok',
+          ok: true,
+          layer: 'edge',
+          timestamp: new Date().toISOString(),
+          version: '1.0.0',
+          storage: durable ? 'supabase' : 'unavailable',
+          databaseConfigured: !!env.DATABASE_URL,
+          durable,
+          torrentBackendConfigured: !!env.TORRENT_BACKEND_URL
+        });
+      }
+
+      if (pathname === '/api/config' && request.method === 'GET') {
+        return jsonResponse(request, {
+          googleClientId: env.GOOGLE_CLIENT_ID || '',
+          storage: env.DATABASE_URL ? 'supabase' : 'local',
+          layer: 'edge',
+          torrentUrl: env.TORRENT_BACKEND_URL || ''
+        });
+      }
+
+      // ─── Google Drive Edge Streaming ───────────────────────────────────────
+      if (pathname === '/api/gdrive-meta' && request.method === 'GET') {
+        const fileId = url.searchParams.get('fileId') || '';
+        if (!/^[a-zA-Z0-9_-]+$/.test(fileId)) {
+          return jsonResponse(request, { error: 'Invalid fileId' }, 400);
+        }
+        return jsonResponse(request, { duration: null });
+      }
+
+      if (pathname === '/api/resolve' && request.method === 'GET') {
+        const fileId = url.searchParams.get('fileId') || '';
+        if (!/^[a-zA-Z0-9_-]+$/.test(fileId)) {
+          return jsonResponse(request, { error: 'Missing or invalid fileId' }, 400);
+        }
+        try {
+          await getGDriveDirectUrl(fileId);
+          return jsonResponse(request, { streamUrl: `/api/gdrive-stream?fileId=${encodeURIComponent(fileId)}` });
+        } catch (err) {
+          const status = err.message === 'QUOTA_EXCEEDED' ? 429 : err.message === 'ACCESS_DENIED' ? 403 : err.message === 'NOT_FOUND' ? 404 : 500;
+          return jsonResponse(request, { error: err.message }, status);
+        }
+      }
+
+      if (pathname === '/api/gdrive-stream' && (request.method === 'GET' || request.method === 'HEAD')) {
+        const fileId = url.searchParams.get('fileId') || '';
+        if (!/^[a-zA-Z0-9_-]+$/.test(fileId)) {
+          return new Response('Missing or invalid fileId', { status: 400, headers: corsHeaders(request) });
+        }
+        try {
+          const { url: directUrl, cookie } = await getGDriveDirectUrl(fileId);
+          const headers = {
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+          };
+          if (cookie) headers['Cookie'] = cookie;
+          const range = request.headers.get('Range');
+          if (range) headers['Range'] = range;
+          const driveRes = await fetch(directUrl, { method: request.method, headers, redirect: 'follow' });
+          return streamProxyResponse(request, driveRes);
+        } catch (err) {
+          const status = err.message === 'QUOTA_EXCEEDED' ? 429 : err.message === 'ACCESS_DENIED' ? 403 : err.message === 'NOT_FOUND' ? 404 : 500;
+          return new Response(err.message, { status, headers: corsHeaders(request) });
+        }
+      }
+
+      if (pathname === '/api/gdrive-auth-stream' && (request.method === 'GET' || request.method === 'HEAD')) {
+        const fileId = url.searchParams.get('fileId') || '';
+        const token = url.searchParams.get('token') || '';
+        if (!/^[a-zA-Z0-9_-]+$/.test(fileId)) {
+          return new Response('Missing or invalid fileId', { status: 400, headers: corsHeaders(request) });
+        }
+        if (token.length < 20) {
+          return new Response('Missing or invalid access token', { status: 401, headers: corsHeaders(request) });
+        }
+        const driveApiUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true&acknowledgeAbuse=true`;
+        const headers = {
+          'Authorization': `Bearer ${token}`,
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
+        };
+        const range = request.headers.get('Range');
+        if (range) headers['Range'] = range;
+        const driveRes = await fetch(driveApiUrl, { method: request.method, headers, redirect: 'follow' });
+        if (driveRes.status === 401) {
+          return new Response('TOKEN_EXPIRED', { status: 401, headers: corsHeaders(request) });
+        }
+        if (driveRes.status === 403) {
+          return new Response('ACCESS_DENIED', { status: 403, headers: corsHeaders(request) });
+        }
+        if (!driveRes.ok) {
+          return new Response(`Drive API error: ${driveRes.status}`, { status: driveRes.status, headers: corsHeaders(request) });
+        }
+        return streamProxyResponse(request, driveRes);
+      }
+
+      // ─── Auth Endpoints ────────────────────────────────────────────────────
+      if (pathname === '/api/auth/register' && request.method === 'POST') {
+        const { username, password } = await request.json().catch(() => ({}));
+        if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
+          return jsonResponse(request, { error: 'Username and password are required' }, 400);
+        }
+        const cleanUsername = username.trim();
+        if (cleanUsername.length < 3 || cleanUsername.length > 20 || !/^[a-zA-Z0-9_]+$/.test(cleanUsername)) {
+          return jsonResponse(request, { error: 'Username must be alphanumeric (plus underscores) and between 3-20 characters' }, 400);
+        }
+        const adminUsername = (env.ADMIN_USERNAME || 'admin').trim();
+        if (cleanUsername.toLowerCase() === adminUsername.toLowerCase()) {
+          return jsonResponse(request, { error: 'Username is reserved' }, 400);
+        }
+        if (password.length < 6 || password.length > 4096) {
+          return jsonResponse(request, { error: 'Password must be between 6 and 4096 characters' }, 400);
+        }
+
+        return await withDb(env, async (client) => {
+          const users = await readDoc(client, 'users.json', {});
+          if (users[cleanUsername]) {
+            return jsonResponse(request, { error: 'Username already exists' }, 400);
+          }
+          const { salt, passwordHash, passwordAlgo } = hashPassword(password);
+          users[cleanUsername] = {
+            username: cleanUsername,
+            salt,
+            passwordHash,
+            passwordAlgo,
+            createdAt: Date.now(),
+            isAdmin: false
+          };
+          await writeDoc(client, 'users.json', users);
+
+          const token = crypto.randomBytes(32).toString('hex');
+          const sessions = await readDoc(client, 'sessions.json', {});
+          sessions[token] = { username: cleanUsername, isAdmin: false, loginTime: Date.now() };
+          pruneSessionsForUser(sessions, cleanUsername);
+          await writeDoc(client, 'sessions.json', sessions);
+
+          return jsonResponse(request, { success: true, token, username: cleanUsername, isAdmin: false });
+        });
+      }
+
+      if (pathname === '/api/auth/login' && request.method === 'POST') {
+        const { username, password } = await request.json().catch(() => ({}));
+        if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
+          return jsonResponse(request, { error: 'Username and password are required' }, 400);
+        }
+        const cleanUsername = username.trim();
+        if (cleanUsername.length === 0 || cleanUsername.length > 64) {
+          return jsonResponse(request, { error: 'Invalid username or password' }, 400);
+        }
+
+        return await withDb(env, async (client) => {
+          const users = await readDoc(client, 'users.json', {});
+          const user = users[cleanUsername];
+          const passwordOk = user ? verifyPassword(user, password) : verifyPassword(DUMMY_USER, password);
+          if (!user || !passwordOk) {
+            return jsonResponse(request, { error: 'Invalid username or password' }, 401);
+          }
+          if (user.passwordAlgo !== 'scrypt') {
+            const upgraded = hashPassword(password);
+            user.salt = upgraded.salt;
+            user.passwordHash = upgraded.passwordHash;
+            user.passwordAlgo = upgraded.passwordAlgo;
+            delete user.password;
+            users[user.username] = user;
+            await writeDoc(client, 'users.json', users);
+          }
+
+          const token = crypto.randomBytes(32).toString('hex');
+          const sessions = await readDoc(client, 'sessions.json', {});
+          sessions[token] = { username: user.username, isAdmin: !!user.isAdmin, loginTime: Date.now() };
+          pruneSessionsForUser(sessions, user.username);
+          await writeDoc(client, 'sessions.json', sessions);
+
+          return jsonResponse(request, { success: true, token, username: user.username, isAdmin: !!user.isAdmin });
+        });
+      }
+
+      if (pathname === '/api/auth/logout' && request.method === 'POST') {
+        const token = getBearerToken(request);
+        if (token) {
+          await withDb(env, async (client) => {
+            const sessions = await readDoc(client, 'sessions.json', {});
+            if (sessions[token]) {
+              delete sessions[token];
+              await writeDoc(client, 'sessions.json', sessions);
+            }
+          });
+        }
+        return jsonResponse(request, { success: true });
+      }
+
+      if (pathname === '/api/auth/me' && request.method === 'GET') {
+        return await withDb(env, async (client) => {
+          const auth = await authenticateSession(client, request);
+          if (!auth) return jsonResponse(request, { error: 'Unauthorized' }, 401);
+          return jsonResponse(request, { username: auth.session.username, isAdmin: !!auth.session.isAdmin });
+        });
+      }
+
+      // ─── History Endpoints ─────────────────────────────────────────────────
+      if (pathname === '/api/history') {
+        return await withDb(env, async (client) => {
+          const auth = await authenticateSession(client, request);
+          if (!auth) return jsonResponse(request, { error: 'Unauthorized' }, 401);
+          const username = auth.session.username;
+          const histories = await readDoc(client, 'history.json', {});
+
+          if (request.method === 'GET') {
+            return jsonResponse(request, histories[username] || []);
+          }
+
+          if (request.method === 'POST') {
+            const parsed = await request.json().catch(() => ({}));
+            const videoObj = parsed.videoObj || (parsed.id ? parsed : null);
+            if (!videoObj || !videoObj.id) {
+              return jsonResponse(request, { error: 'Invalid history payload' }, 400);
+            }
+            let userHistory = histories[username] || [];
+            const existing = userHistory.find(item => item.id === videoObj.id);
+            const mergedVideoObj = { ...videoObj };
+            if (existing) {
+              if (!mergedVideoObj.currentTime) mergedVideoObj.currentTime = existing.currentTime;
+              if (!mergedVideoObj.duration) mergedVideoObj.duration = existing.duration;
+            }
+            userHistory = userHistory.filter(item => item.id !== videoObj.id);
+            userHistory.unshift(mergedVideoObj);
+            if (userHistory.length > 50) userHistory.pop();
+            histories[username] = userHistory;
+            await writeDoc(client, 'history.json', histories);
+            return jsonResponse(request, userHistory);
+          }
+
+          if (request.method === 'DELETE') {
+            histories[username] = [];
+            await writeDoc(client, 'history.json', histories);
+            return jsonResponse(request, []);
+          }
+        });
+      }
+
+      if (pathname.startsWith('/api/history/')) {
+        const id = decodeURIComponent(pathname.slice('/api/history/'.length));
+        return await withDb(env, async (client) => {
+          const auth = await authenticateSession(client, request);
+          if (!auth) return jsonResponse(request, { error: 'Unauthorized' }, 401);
+          const username = auth.session.username;
+          const histories = await readDoc(client, 'history.json', {});
+          let userHistory = histories[username] || [];
+
+          if (request.method === 'DELETE') {
+            userHistory = userHistory.filter(item => item.id !== id);
+            histories[username] = userHistory;
+            await writeDoc(client, 'history.json', histories);
+            return jsonResponse(request, userHistory);
+          }
+
+          if (request.method === 'PUT') {
+            const { title, currentTime, duration } = await request.json().catch(() => ({}));
+            if (title === undefined && currentTime === undefined && duration === undefined) {
+              return jsonResponse(request, { error: 'At least one field (title, currentTime, duration) is required' }, 400);
+            }
+            const item = userHistory.find(entry => entry.id === id);
+            if (item) {
+              if (title !== undefined) item.title = title;
+              if (currentTime !== undefined) item.currentTime = currentTime;
+              if (duration !== undefined) item.duration = duration;
+              histories[username] = userHistory;
+              await writeDoc(client, 'history.json', histories);
+            }
+            return jsonResponse(request, userHistory);
+          }
+        });
+      }
+
+      // ─── Admin Endpoints ───────────────────────────────────────────────────
+      if (pathname.startsWith('/api/admin/')) {
+        // Proxy torrent management calls to Layer 2 when online
+        if (pathname.startsWith('/api/admin/torrents') && env.TORRENT_BACKEND_URL) {
+          const target = new URL(pathname + url.search, env.TORRENT_BACKEND_URL);
+          try {
+            const upstream = await fetch(target.toString(), {
+              method: request.method,
+              headers: request.headers
+            });
+            return new Response(upstream.body, {
+              status: upstream.status,
+              headers: { ...Object.fromEntries(upstream.headers), ...corsHeaders(request) }
+            });
+          } catch (_) {
+            return jsonResponse(request, { torrents: [], offline: true }, 200);
+          }
+        }
+
+        return await withDb(env, async (client) => {
+          const auth = await authenticateSession(client, request);
+          if (!auth || !auth.session.isAdmin) {
+            return jsonResponse(request, { error: 'Forbidden: Admin access required' }, 403);
+          }
+
+          if (pathname === '/api/admin/status' && request.method === 'GET') {
+            const uniqueUsers = new Set(Object.values(auth.sessions).map(s => s?.username).filter(Boolean));
+            return jsonResponse(request, {
+              system: { platform: 'cloudflare-workers', release: 'edge', uptime: 0 },
+              activeUsers: uniqueUsers.size,
+              activeSessions: Object.keys(auth.sessions).length,
+              activeTorrents: 0
+            });
+          }
+
+          if (pathname === '/api/admin/users' && request.method === 'GET') {
+            const users = await readDoc(client, 'users.json', {});
+            const histories = await readDoc(client, 'history.json', {});
+            const list = Object.values(users).map(u => ({
+              username: u.username,
+              isAdmin: !!u.isAdmin,
+              createdAt: u.createdAt || null,
+              historyCount: (histories[u.username] || []).length
+            }));
+            return jsonResponse(request, { users: list });
+          }
+
+          if (pathname.startsWith('/api/admin/users/') && request.method === 'DELETE') {
+            const targetUser = decodeURIComponent(pathname.slice('/api/admin/users/'.length));
+            if (targetUser === auth.session.username) {
+              return jsonResponse(request, { error: 'Cannot delete your own admin account' }, 400);
+            }
+            const users = await readDoc(client, 'users.json', {});
+            if (!users[targetUser]) return jsonResponse(request, { error: 'User not found' }, 404);
+            delete users[targetUser];
+            await writeDoc(client, 'users.json', users);
+            return jsonResponse(request, { success: true });
+          }
+
+          if (pathname === '/api/admin/sessions') {
+            if (request.method === 'GET') {
+              const list = Object.entries(auth.sessions).map(([tok, s]) => ({
+                tokenPrefix: tok.slice(0, 8),
+                username: s.username,
+                isAdmin: !!s.isAdmin,
+                loginTime: s.loginTime
+              }));
+              return jsonResponse(request, { sessions: list });
+            }
+            if (request.method === 'DELETE') {
+              const nextSessions = {};
+              nextSessions[auth.token] = auth.session;
+              await writeDoc(client, 'sessions.json', nextSessions);
+              return jsonResponse(request, { success: true, revoked: Object.keys(auth.sessions).length - 1 });
+            }
+          }
+        });
+      }
+
+      // ─── Layer 2 Fallback Proxy (Torrent / Probe / HLS) ───────────────────
+      if (
+        pathname.startsWith('/api/torrent/') ||
+        pathname === '/api/probe' ||
+        pathname === '/api/stream' ||
+        pathname.startsWith('/api/hls/')
+      ) {
+        if (!env.TORRENT_BACKEND_URL) {
+          return jsonResponse(request, { error: 'Torrent engine offline', layer: 'torrent', offline: true }, 503);
+        }
+        try {
+          const target = new URL(pathname + url.search, env.TORRENT_BACKEND_URL);
+          const upstream = await fetch(target.toString(), {
+            method: request.method,
+            headers: request.headers
+          });
+          return streamProxyResponse(request, upstream);
+        } catch (err) {
+          return jsonResponse(request, { error: 'Torrent engine unreachable (laptop/VM off)', layer: 'torrent', offline: true }, 503);
+        }
+      }
+
+      return jsonResponse(request, { error: 'Not found' }, 404);
+    } catch (err) {
+      return jsonResponse(request, { error: err.message || 'Internal error' }, 500);
+    }
+  }
+};

@@ -44,7 +44,7 @@ jobs:
         run: |
           echo "=== Vite config tailScaleUrl ==="
           node -e "
-            const tailScaleUrl = process.env.VITE_TAILSCALE_URL || 'https://abhisheks-macbook-air.tail01d1f3.ts.net?build=vite-define-test';
+            const tailScaleUrl = process.env.VITE_TAILSCALE_URL || 'https://rawstream-edge.abhimshr08.workers.dev';
             console.log('tailScaleUrl:', tailScaleUrl);
           "
           echo "=== End ==="
