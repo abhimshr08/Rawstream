@@ -3402,7 +3402,28 @@ app.get('/api/torrent/stream', async (req, res) => {
     }
 
     let bytesRead = 0;
+    let firstByteTimer = null;
+    if (!isFfmpeg && !isProbe) {
+      // Fail fast before Cloudflare's hard 100s origin timeout (HTTP 524).
+      // If the requested piece still hasn't delivered any data within 25s,
+      // close the stalled response cleanly so the player retries immediately.
+      firstByteTimer = setTimeout(() => {
+        if (bytesRead === 0 && !res.writableEnded) {
+          console.log(`[TorrentStream] No data after 25s for range ${start}-${end} — closing early to prevent 524.`);
+          try { stream.destroy(); } catch (e) {}
+          try { res.end(); } catch (e) {}
+        }
+      }, 25000);
+    }
+    const clearFirstByteTimer = () => {
+      if (firstByteTimer) {
+        clearTimeout(firstByteTimer);
+        firstByteTimer = null;
+      }
+    };
+
     stream.on('data', (chunk) => {
+      if (bytesRead === 0) clearFirstByteTimer();
       bytesRead += chunk.length;
       const absPos = absStart + bytesRead;
       const curPiece = Math.floor(absPos / pieceLength);
@@ -3424,7 +3445,9 @@ app.get('/api/torrent/stream', async (req, res) => {
       } catch (err) { /* ignore selection races */ }
     });
 
+    stream.on('end', clearFirstByteTimer);
     stream.on('error', (err) => {
+      clearFirstByteTimer();
       if (err.message && err.message.includes('prematurely')) return;
       console.error('[TorrentStream Range Error]', err.message);
       if (!res.writableEnded) res.destroy(err);
@@ -3438,6 +3461,7 @@ app.get('/api/torrent/stream', async (req, res) => {
     stream.pipe(res);
 
     req.on('close', () => {
+      clearFirstByteTimer();
       stream.destroy();
       if (torrent._activeRangeMap) torrent._activeRangeMap.delete(reqRangeId);
       // Only drop selection ranges when no other active HTTP stream on this torrent
