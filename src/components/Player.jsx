@@ -2364,7 +2364,15 @@ export default function Player({
     const isTorrentVideo = currentVideo?.service === 'torrent' ||
       currentVideo?.streamUrl?.includes('/api/torrent/stream') ||
       currentVideo?.streamUrl?.includes('infoHash=');
-    const eligible = hlsEnabled && !useEmbed && !!currentVideo && isTorrentVideo && torrentPlayerMode === 'server';
+    const isIOSDevice = typeof navigator !== 'undefined' && (
+      /iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    );
+    // iOS AVFoundation rejects chunked HTTP 200 MP4 transcodes (code=4 / networkState=3).
+    // Automatically use native HLS (.m3u8 + .ts segments with Content-Length) for
+    // transcoded/non-native torrents on iPhone/iPad.
+    const iosAutoHls = isIOSDevice && (needsTranscode || forceServerTranscode) && !hlsFallbackRef.current;
+    const eligible = (hlsEnabled || iosAutoHls) && !useEmbed && !!currentVideo && isTorrentVideo && torrentPlayerMode === 'server';
 
     if (!eligible) {
       if (hlsRef.current) {
@@ -2528,7 +2536,7 @@ export default function Player({
       }
       hlsActiveRef.current = false;
     };
-  }, [currentVideo, torrentPlayerMode, hlsEnabled, useEmbed, mediaDuration, vcodec, acodec, apiBaseUrl]);
+  }, [currentVideo, torrentPlayerMode, hlsEnabled, needsTranscode, forceServerTranscode, useEmbed, mediaDuration, vcodec, acodec, apiBaseUrl]);
 
   // Watch currentVideo and other playback parameters changes to load/reload source
   useEffect(() => {

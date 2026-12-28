@@ -658,9 +658,13 @@ export default {
           const nestedUrl = target.searchParams.get('url');
           if (nestedUrl) {
             try {
-              const parsedNested = new URL(nestedUrl);
-              if (parsedNested.host === url.host && parsedNested.pathname.startsWith('/api/torrent/')) {
-                target.searchParams.set('url', `http://127.0.0.1:3000${parsedNested.pathname}${parsedNested.search}`);
+              if (nestedUrl.startsWith('/api/torrent/')) {
+                target.searchParams.set('url', `http://127.0.0.1:3000${nestedUrl}`);
+              } else {
+                const parsedNested = new URL(nestedUrl);
+                if (parsedNested.host === url.host && parsedNested.pathname.startsWith('/api/torrent/')) {
+                  target.searchParams.set('url', `http://127.0.0.1:3000${parsedNested.pathname}${parsedNested.search}`);
+                }
               }
             } catch (_) {}
           }
