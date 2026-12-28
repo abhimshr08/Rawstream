@@ -988,20 +988,17 @@ function verifyExistingPiecesFromDisk(torrent) {
       try {
         if (torrent.torrentFile) writeCachedTorrent(torrent.infoHash, Buffer.from(torrent.torrentFile));
       } catch (e) { /* best effort */ }
-      // Auto re-announce if 0 peers after 10s to improve discovery
-      setTimeout(() => {
-        if (torrent.numPeers === 0 && !torrent.destroyed) {
-          console.log(`[TorrentManager] 0 peers after 10s, forcing re-announce for: ${torrent.name}`);
-          try { torrent.announce(DEFAULT_TRACKERS); } catch (e) {}
-        }
-      }, 10000);
-      // Second re-announce attempt at 30s
-      setTimeout(() => {
-        if (torrent.numPeers === 0 && !torrent.destroyed) {
-          console.log(`[TorrentManager] Still 0 peers after 30s, re-announcing again for: ${torrent.name}`);
-          try { torrent.announce(DEFAULT_TRACKERS); } catch (e) {}
-        }
-      }, 30000);
+      // Fast re-announce schedule when a freshly loaded/resumed torrent has 0 peers
+      // (improves cold-resume discovery after idle unload without waiting 10–30s).
+      for (const delayMs of [2500, 8000, 25000]) {
+        setTimeout(() => {
+          if (torrent.numPeers === 0 && !torrent.destroyed) {
+            torrent._lastForcedAnnounceAt = Date.now();
+            console.log(`[TorrentManager] 0 peers after ${delayMs / 1000}s, forcing re-announce for: ${torrent.name}`);
+            try { torrent.announce(DEFAULT_TRACKERS); } catch (e) {}
+          }
+        }, delayMs);
+      }
       resolve(torrent);
     });
 
@@ -2902,6 +2899,17 @@ app.get('/api/torrent/status', (req, res) => {
   // passive status polls must not keep an idle torrent swarming 24/7.
   if (!torrent.ready || req.query.ensure === '1') {
     entry.lastAccessed = Date.now();
+  }
+  // If an actively requested torrent (ensure=1) currently has 0 peers, nudge trackers
+  // immediately (rate-limited to once every 10s per torrent).
+  if (req.query.ensure === '1' && torrent.ready && !torrent.destroyed) {
+    const currentPeers = Number(torrent.numPeers || (Array.isArray(torrent.wires) ? torrent.wires.length : 0));
+    const sinceLast = Date.now() - (torrent._lastForcedAnnounceAt || 0);
+    if (currentPeers === 0 && sinceLast > 10000) {
+      torrent._lastForcedAnnounceAt = Date.now();
+      console.log(`[TorrentStatus] ensure=1 with 0 peers — re-announcing: ${torrent.name}`);
+      try { torrent.announce(DEFAULT_TRACKERS); } catch (e) {}
+    }
   }
 
   const wires = Array.isArray(torrent.wires) ? torrent.wires : [];
