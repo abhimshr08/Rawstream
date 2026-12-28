@@ -62,18 +62,27 @@ export default function TorrentStats({ stats, duration = 0, isPlaying = true }) 
 
   let flowState = 'flowing';
   let flowLabel = 'Streaming smoothly';
-  if (isPausedState) {
+  if (isCached && !isPlaying) {
     flowState = 'paused';
-    flowLabel = 'paused';
-  } else if (isCached) {
-    flowState = 'flowing';
     flowLabel = 'Cached & ready';
+  } else if (downloadSpeed <= 0 && numPeers === 0 && !isCached) {
+    flowState = 'buffering';
+    flowLabel = 'Finding peers';
+  } else if (!isCached && downloadSpeed < 2048 && !isPlaying) {
+    flowState = 'buffering';
+    flowLabel = 'Slow peers — waiting';
   } else if (isSlow) {
     flowState = 'buffering';
     flowLabel = 'Buffering ahead';
-  } else if (downloadSpeed <= 0 && numPeers === 0) {
+  } else if (isPausedState) {
+    flowState = 'paused';
+    flowLabel = 'Paused';
+  } else if (!isPlaying) {
     flowState = 'buffering';
-    flowLabel = 'Finding peers';
+    flowLabel = 'Starting stream';
+  } else if (isCached) {
+    flowState = 'flowing';
+    flowLabel = 'Cached & playing';
   }
 
   return (

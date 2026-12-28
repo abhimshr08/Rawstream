@@ -2577,6 +2577,7 @@ export default function Player({
     if (!isSameVideo) {
       logDebug(`[Player useEffect] Video changed. Resetting useEmbed to false.`);
       setUseEmbed(false);
+      setForceServerTranscode(false);
       resumePromptedKeyRef.current = null;
       recoveryAttemptsRef.current = 0;
       recoveryTimeRef.current = 0;

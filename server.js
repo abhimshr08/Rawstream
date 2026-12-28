@@ -3410,28 +3410,50 @@ app.get('/api/torrent/stream', async (req, res) => {
     }
 
     let bytesRead = 0;
+    let headersFlushed = false;
+    let timedOut = false;
     let firstByteTimer = null;
-    if (!isFfmpeg && !isProbe) {
-      // Fail fast before Cloudflare's hard 100s origin timeout (HTTP 524).
-      // If the requested piece still hasn't delivered any data within 25s,
-      // close the stalled response cleanly so the player retries immediately.
-      firstByteTimer = setTimeout(() => {
-        if (bytesRead === 0 && !res.writableEnded) {
-          console.log(`[TorrentStream] No data after 25s for range ${start}-${end} — closing early to prevent 524.`);
-          try { stream.destroy(); } catch (e) {}
-          try { res.end(); } catch (e) {}
-        }
-      }, 25000);
-    }
     const clearFirstByteTimer = () => {
       if (firstByteTimer) {
         clearTimeout(firstByteTimer);
         firstByteTimer = null;
       }
     };
+    const flushStreamHeaders = () => {
+      if (headersFlushed || timedOut || res.headersSent) return;
+      headersFlushed = true;
+      try { res.flushHeaders(); } catch (e) { /* headers already sent */ }
+    };
+
+    if (!isFfmpeg && !isProbe) {
+      // Fail fast before Cloudflare's hard 100s origin timeout (HTTP 524).
+      // Hold off flushing 206 headers until the first byte actually arrives:
+      // an empty 206 video/mp4 body makes Chrome throw fatal code=4 Format error,
+      // whereas 503 + Retry-After lets the player retry cleanly.
+      firstByteTimer = setTimeout(() => {
+        if (bytesRead === 0 && !headersFlushed && !res.writableEnded) {
+          timedOut = true;
+          console.log(`[TorrentStream] No data after 25s for range ${start}-${end} — returning 503 to prevent 524/empty 206.`);
+          try { stream.destroy(); } catch (e) {}
+          if (!res.headersSent) {
+            res.status(503);
+            res.setHeader('Retry-After', '3');
+            res.removeHeader('Content-Range');
+            res.removeHeader('Content-Length');
+            res.json({ error: 'Piece timeout waiting for peers', retryable: true });
+          } else {
+            try { res.destroy(); } catch (e) {}
+          }
+        }
+      }, 25000);
+    }
 
     stream.on('data', (chunk) => {
-      if (bytesRead === 0) clearFirstByteTimer();
+      if (timedOut) return;
+      if (bytesRead === 0) {
+        clearFirstByteTimer();
+        flushStreamHeaders();
+      }
       bytesRead += chunk.length;
       const absPos = absStart + bytesRead;
       const curPiece = Math.floor(absPos / pieceLength);
@@ -3461,10 +3483,11 @@ app.get('/api/torrent/stream', async (req, res) => {
       if (!res.writableEnded) res.destroy(err);
     });
 
-    // Flush headers before waiting on the first piece. A seek into an
-    // undownloaded region can take a while, and a proxy that sees no response
-    // during that wait returns a 502 even though the stream is healthy.
-    try { res.flushHeaders(); } catch (e) { /* headers already sent */ }
+    // For FFmpeg/ffprobe, flush headers immediately; for browsers, headers are
+    // flushed on the first `data` chunk above so we never send an empty 206 MP4.
+    if (isFfmpeg || isProbe) {
+      flushStreamHeaders();
+    }
 
     stream.pipe(res);
 
