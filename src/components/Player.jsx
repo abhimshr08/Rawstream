@@ -1998,14 +1998,18 @@ export default function Player({
       return;
     }
 
-    // If native direct playback of a torrent fails with DECODE (3) or
-    // SRC_NOT_SUPPORTED (4), only promote to server transcode when the container
-    // or codecs are NOT confirmed browser-native (otherwise a transient 202/range
-    // stall on a faststart H.264/AAC MP4 would lock into unseekable FFmpeg).
+    // If native direct playback of a torrent fails with:
+    // - SRC_NOT_SUPPORTED (4): only promote when container/codecs are NOT confirmed
+    //   browser-native (avoids locking into FFmpeg on a transient 202/range error).
+    // - DECODE (3): always promote to server transcode (e.g. Apple VideoToolbox
+    //   PIPELINE_ERROR_DECODE -12909 after seeking into an H.264 MP4), otherwise
+    //   auto-recovery loops reloading the same crashing frame indefinitely.
     const nativeContainerOk = !isNonNativeFormat(currentVideo?.title);
     const knownNativeVideo = vcodec && ['h264', 'vp8', 'vp9', 'av1'].includes(vcodec.toLowerCase());
     const knownNativeAudio = acodec && ['aac', 'mp3', 'opus', 'vorbis'].includes(acodec.toLowerCase());
     const confirmedNativeMp4 = nativeContainerOk && knownNativeVideo && knownNativeAudio && !needsTranscode;
+    const isDecodeError = video.error?.code === 3;
+    const shouldPromoteTranscode = isDecodeError || !confirmedNativeMp4;
 
     if (
       isTorrent &&
@@ -2015,7 +2019,7 @@ export default function Player({
       !isTranscodedPlayback(video) &&
       !hlsActiveRef.current &&
       !forceServerTranscode &&
-      !confirmedNativeMp4
+      shouldPromoteTranscode
     ) {
       const resumePos = Number.isFinite(video.currentTime) && video.currentTime > 1 ? video.currentTime : 0;
       if (resumePos > 0) recoveryTimeRef.current = resumePos;
