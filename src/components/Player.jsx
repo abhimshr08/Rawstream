@@ -27,7 +27,9 @@ const requestNativeFullscreen = (element) => {
     element.requestFullscreen ||
     element.webkitRequestFullscreen ||
     element.webkitRequestFullScreen ||
-    element.msRequestFullscreen;
+    element.msRequestFullscreen ||
+    element.webkitEnterFullscreen ||
+    element.webkitEnterFullScreen;
   if (!fn) return Promise.reject(new Error('Fullscreen API unavailable'));
   try {
     return Promise.resolve(fn.call(element));
@@ -318,10 +320,12 @@ export default function Player({
   // Synchronize native fullscreen changes (standard + WebKit/iOS variants)
   useEffect(() => {
     const handleFullscreenChange = () => {
+      const videoEl = videoRef.current;
       const nativeElement = getNativeFullscreenElement();
-      setIsFullscreen(!!nativeElement);
+      const webkitVideoFs = !!(videoEl && videoEl.webkitDisplayingFullscreen);
+      setIsFullscreen(!!nativeElement || webkitVideoFs);
       // Native fullscreen replaces the immersive fallback.
-      if (nativeElement) {
+      if (nativeElement || webkitVideoFs) {
         setIsImmersive(false);
       } else {
         // Remember that the user left fullscreen so a stray resize does not
@@ -329,13 +333,30 @@ export default function Player({
         manualImmersiveExitRef.current = true;
       }
     };
+    const handleWebkitBeginFullscreen = () => {
+      setIsFullscreen(true);
+      setIsImmersive(false);
+    };
+    const handleWebkitEndFullscreen = () => {
+      setIsFullscreen(false);
+      manualImmersiveExitRef.current = true;
+    };
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
     document.addEventListener('MSFullscreenChange', handleFullscreenChange);
+    const videoEl = videoRef.current;
+    if (videoEl) {
+      videoEl.addEventListener('webkitbeginfullscreen', handleWebkitBeginFullscreen);
+      videoEl.addEventListener('webkitendfullscreen', handleWebkitEndFullscreen);
+    }
     return () => {
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
       document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
       document.removeEventListener('MSFullscreenChange', handleFullscreenChange);
+      if (videoEl) {
+        videoEl.removeEventListener('webkitbeginfullscreen', handleWebkitBeginFullscreen);
+        videoEl.removeEventListener('webkitendfullscreen', handleWebkitEndFullscreen);
+      }
     };
   }, []);
 
@@ -695,13 +716,29 @@ export default function Player({
     const video = videoRef.current;
     if (!container) return;
 
-    // Exit native fullscreen if it is active.
+    // Exit native fullscreen (standard or iOS video fullscreen) if active.
+    if (video && video.webkitDisplayingFullscreen && typeof video.webkitExitFullscreen === 'function') {
+      try {
+        video.webkitExitFullscreen();
+      } catch (err) {
+        // webkitendfullscreen handler will sync state.
+      }
+      return;
+    }
     if (getNativeFullscreenElement()) {
       try {
         await exitNativeFullscreen();
       } catch (err) {
         // Nothing else to do; the fullscreenchange handler will sync state.
       }
+      return;
+    }
+
+    // If user is currently in the CSS immersive fallback and taps the exit button,
+    // exit immersive instead of re-entering.
+    if (isImmersiveRef.current) {
+      manualImmersiveExitRef.current = true;
+      setIsImmersive(false);
       return;
     }
 
@@ -714,16 +751,28 @@ export default function Player({
     );
     const target = isIOS && video ? video : container;
 
+    // On iOS Safari & Chrome, use native <video>.webkitEnterFullscreen() directly
+    // when available so the OS takes over true edge-to-edge landscape fullscreen
+    // with no browser toolbar or page header overlap.
+    if (isIOS && video && typeof video.webkitEnterFullscreen === 'function' && video.webkitSupportsFullscreen !== false) {
+      try {
+        video.webkitEnterFullscreen();
+        return;
+      } catch (err) {
+        // Fall through to standard request / immersive fallback if blocked (e.g. metadata not ready).
+      }
+    }
+
     // User explicitly tapped fullscreen button → try native fullscreen.
-    // This works even if auto-immersive is active (landscape rotation).
     // If native fails, fall back to immersive.
     try {
       await requestNativeFullscreen(target);
       // Some browsers resolve the promise without actually entering fullscreen.
-      if (!getNativeFullscreenElement()) throw new Error('Fullscreen did not start');
+      if (!getNativeFullscreenElement() && !(video && video.webkitDisplayingFullscreen)) {
+        throw new Error('Fullscreen did not start');
+      }
     } catch (err) {
-      // iPhone Safari and some embedded webviews have no element fullscreen.
-      // Fill the viewport in-page instead so the button still works.
+      // Fall back to in-page immersive mode when native fullscreen is unavailable.
       manualImmersiveExitRef.current = false; // Allow re-entry if needed
       setIsImmersive(true);
       setShowControls(true);
@@ -2882,7 +2931,7 @@ export default function Player({
         onClick={handlePlayerTap}
       >
       {/* Torrent Streaming Mode Toggle */}
-      {currentVideo?.service === 'torrent' && !isIdleStage && (
+      {currentVideo?.service === 'torrent' && !isIdleStage && !fullscreenActive && (
         <div className="torrent-mode-selector" style={{
           position: 'absolute',
           top: '16px',
