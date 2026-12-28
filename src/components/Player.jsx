@@ -2008,8 +2008,10 @@ export default function Player({
     const knownNativeVideo = vcodec && ['h264', 'vp8', 'vp9', 'av1'].includes(vcodec.toLowerCase());
     const knownNativeAudio = acodec && ['aac', 'mp3', 'opus', 'vorbis'].includes(acodec.toLowerCase());
     const confirmedNativeMp4 = nativeContainerOk && knownNativeVideo && knownNativeAudio && !needsTranscode;
+    const errMsg = String(video.error?.message || '');
+    const isReadError = /PIPELINE_ERROR_READ|data source error/i.test(errMsg);
     const isDecodeError = video.error?.code === 3;
-    const shouldPromoteTranscode = isDecodeError || !confirmedNativeMp4;
+    const shouldPromoteTranscode = isDecodeError || (!confirmedNativeMp4 && !isReadError);
 
     if (
       isTorrent &&

@@ -245,8 +245,8 @@ async function getTorrentClient() {
       // and a modest upload cap to avoid uplink bufferbloat while browsing.
       maxConns: 80,
       utp: true,
-      seedOutgoingConnections: false,
-      uploadLimit: 128 * 1024,
+      seedOutgoingConnections: true,
+      uploadLimit: 512 * 1024,
       alwaysChokeSeeders: false,
       tracker: {
         rtcConfig: {
