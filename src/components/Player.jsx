@@ -2481,6 +2481,15 @@ export default function Player({
       }
       if (disposed) return;
 
+      // On iOS/iPadOS, prefer Apple's native HLS over hls.js MSE (hardware-accelerated,
+      // full background/AirPlay/native fullscreen support, and avoids Managed Media Source quirks).
+      if (isIOSDevice && video.canPlayType('application/vnd.apple.mpegurl')) {
+        logDebug('[HLS] Using native iOS HLS support.');
+        video.src = playlistUrl;
+        video.load();
+        return;
+      }
+
       if (HlsClass && HlsClass.isSupported()) {
         logDebug('[HLS] Using hls.js (MSE).');
         const hls = new HlsClass({
@@ -2639,9 +2648,14 @@ export default function Player({
       return;
     }
 
-    // HLS owns the source for torrents while enabled; its own effect sets
-    // video.src / attaches hls.js. Do not build a progressive URL here.
-    if (hlsEnabled && isTorrent && torrentPlayerMode === 'server' && !useEmbed) {
+    // HLS owns the source for torrents while enabled (or auto-enabled on iOS transcodes);
+    // its own effect sets video.src / attaches hls.js. Do not build a progressive URL here.
+    const isIOSProg = typeof navigator !== 'undefined' && (
+      /iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    );
+    const iosAutoHlsProg = isIOSProg && (needsTranscode || forceServerTranscode) && !hlsFallbackRef.current;
+    if ((hlsEnabled || iosAutoHlsProg || hlsActiveRef.current) && isTorrent && torrentPlayerMode === 'server' && !useEmbed) {
       logDebug('[Player useEffect] Source setup delegated to the HLS effect.');
       return;
     }
