@@ -369,10 +369,77 @@ export default function App() {
     }, 3000);
   };
 
+  const remoteLogQueueRef = useRef([]);
+  const remoteLogTimerRef = useRef(null);
+
+  const flushRemoteLogs = () => {
+    if (remoteLogTimerRef.current) {
+      clearTimeout(remoteLogTimerRef.current);
+      remoteLogTimerRef.current = null;
+    }
+    const batch = remoteLogQueueRef.current;
+    if (!batch || batch.length === 0) return;
+    const base = backendUrlRef.current;
+    if (!base) return;
+    remoteLogQueueRef.current = [];
+    const entries = batch.slice(-40);
+    const headers = { 'Content-Type': 'application/json' };
+    const tok = sessionRef.current?.token;
+    if (tok) headers['Authorization'] = `Bearer ${tok}`;
+    const device = `${navigator.platform || 'unknown'} ${window.innerWidth}x${window.innerHeight}`;
+    fetch(`${base}/api/client-logs`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ entries, device }),
+      keepalive: true
+    }).catch(() => { /* never interrupt playback */ });
+  };
+
+  useEffect(() => {
+    const onError = (event) => {
+      const msg = event?.message || event?.error?.message || 'Window error';
+      remoteLogQueueRef.current.push({ ts: new Date().toISOString(), level: 'error', msg: `[Window Error] ${msg}` });
+      flushRemoteLogs();
+    };
+    const onRejection = (event) => {
+      const msg = event?.reason?.message || String(event?.reason || 'Unhandled rejection');
+      remoteLogQueueRef.current.push({ ts: new Date().toISOString(), level: 'error', msg: `[Promise Rejection] ${msg}` });
+      flushRemoteLogs();
+    };
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') flushRemoteLogs();
+    };
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', flushRemoteLogs);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', flushRemoteLogs);
+    };
+  }, []);
+
   const logDebug = (msg) => {
+    const text = String(msg ?? '');
     const time = new Date().toLocaleTimeString();
-    setDebugLogs(prev => prev + `\n[${time}] ${msg}`);
-    console.log(`[Debug] ${msg}`);
+    setDebugLogs(prev => prev + `\n[${time}] ${text}`);
+    console.log(`[Debug] ${text}`);
+    const isUrgent = /error|failed|recovery|watchdog|timeout|524|decode/i.test(text);
+    remoteLogQueueRef.current.push({
+      ts: new Date().toISOString(),
+      level: isUrgent ? 'error' : 'debug',
+      msg: text
+    });
+    if (remoteLogQueueRef.current.length > 60) {
+      remoteLogQueueRef.current = remoteLogQueueRef.current.slice(-60);
+    }
+    if (isUrgent || remoteLogQueueRef.current.length >= 20) {
+      flushRemoteLogs();
+    } else if (!remoteLogTimerRef.current) {
+      remoteLogTimerRef.current = setTimeout(flushRemoteLogs, 4000);
+    }
   };
 
   const loadLocalHistory = (username) => {

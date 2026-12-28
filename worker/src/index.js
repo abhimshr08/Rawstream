@@ -513,6 +513,40 @@ export default {
         });
       }
 
+      // ─── Remote Client Debug Logs (24/7, any device/network) ───────────────
+      if (pathname === '/api/client-logs' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        const rawEntries = Array.isArray(body.entries) ? body.entries : [];
+        if (rawEntries.length === 0) {
+          return jsonResponse(request, { ok: true, stored: 0 });
+        }
+        const device = typeof body.device === 'string' ? body.device.slice(0, 160) : '';
+        const ua = (request.headers.get('User-Agent') || body.ua || '').slice(0, 220);
+        const nowIso = new Date().toISOString();
+
+        return await withDb(env, async (client) => {
+          let username = 'guest';
+          const auth = await authenticateSession(client, request).catch(() => null);
+          if (auth && auth.session?.username) username = auth.session.username;
+
+          const existing = await readDoc(client, 'client-logs.json', { entries: [] });
+          const list = Array.isArray(existing.entries) ? existing.entries : [];
+
+          const cleaned = rawEntries.slice(0, 50).map(e => ({
+            ts: typeof e?.ts === 'string' ? e.ts.slice(0, 40) : nowIso,
+            level: typeof e?.level === 'string' ? e.level.slice(0, 16) : 'debug',
+            msg: String(e?.msg || '').slice(0, 500),
+            username,
+            device,
+            ua
+          })).filter(e => e.msg.length > 0);
+
+          const next = [...list, ...cleaned].slice(-300);
+          await writeDoc(client, 'client-logs.json', { entries: next });
+          return jsonResponse(request, { ok: true, stored: cleaned.length, total: next.length });
+        });
+      }
+
       // ─── Admin Endpoints ───────────────────────────────────────────────────
       if (pathname.startsWith('/api/admin/')) {
         // Proxy torrent management calls to Layer 2 when online
@@ -536,6 +570,21 @@ export default {
           const auth = await authenticateSession(client, request);
           if (!auth || !auth.session.isAdmin) {
             return jsonResponse(request, { error: 'Forbidden: Admin access required' }, 403);
+          }
+
+          if (pathname === '/api/admin/logs') {
+            if (request.method === 'DELETE') {
+              await writeDoc(client, 'client-logs.json', { entries: [] });
+              return jsonResponse(request, { ok: true, entries: [] });
+            }
+            if (request.method === 'GET') {
+              const store = await readDoc(client, 'client-logs.json', { entries: [] });
+              let entries = Array.isArray(store.entries) ? store.entries : [];
+              const filterUser = url.searchParams.get('username');
+              if (filterUser) entries = entries.filter(e => e.username === filterUser);
+              const limit = Math.min(300, Math.max(1, parseInt(url.searchParams.get('limit') || '150', 10) || 150));
+              return jsonResponse(request, { entries: entries.slice(-limit).reverse(), total: entries.length });
+            }
           }
 
           if (pathname === '/api/admin/status' && request.method === 'GET') {
@@ -604,9 +653,25 @@ export default {
         }
         try {
           const target = new URL(pathname + url.search, env.TORRENT_BACKEND_URL);
+          // Prevent circular Worker -> Mac -> Worker -> Mac loop when /api/stream or /api/probe
+          // receives a `url=` pointing back to this Worker's /api/torrent/stream endpoint.
+          const nestedUrl = target.searchParams.get('url');
+          if (nestedUrl) {
+            try {
+              const parsedNested = new URL(nestedUrl);
+              if (parsedNested.host === url.host && parsedNested.pathname.startsWith('/api/torrent/')) {
+                target.searchParams.set('url', `http://127.0.0.1:3000${parsedNested.pathname}${parsedNested.search}`);
+              }
+            } catch (_) {}
+          }
+          const forwardHeaders = new Headers();
+          for (const h of ['range', 'accept', 'accept-language', 'user-agent', 'authorization', 'x-auth-token', 'content-type', 'if-range', 'if-none-match', 'if-modified-since']) {
+            const v = request.headers.get(h);
+            if (v) forwardHeaders.set(h, v);
+          }
           const upstream = await fetch(target.toString(), {
             method: request.method,
-            headers: request.headers
+            headers: forwardHeaders
           });
           return streamProxyResponse(request, upstream);
         } catch (err) {
