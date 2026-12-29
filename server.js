@@ -748,6 +748,87 @@ async function fetchTorrentFromCaches(infoHash) {
   }
 }
 
+function verifyTorrentPieceFromDisk(torrent, idx) {
+  return new Promise((res) => {
+    if (!torrent || torrent.destroyed || !torrent.bitfield || !torrent._hashes?.[idx] || torrent.bitfield.get(idx)) {
+      return res(false);
+    }
+    torrent._verifyPiece(idx, (err, match) => {
+      if (!err && match && !torrent.destroyed && torrent.bitfield && !torrent.bitfield.get(idx)) {
+        try {
+          torrent._markVerified(idx);
+          return res(true);
+        } catch (e) { /* ignore */ }
+      }
+      res(false);
+    });
+  });
+}
+
+function hasExistingTorrentFilesOnDisk(torrent) {
+  if (!torrent || torrent.destroyed || !torrent.files?.length) return false;
+  return torrent.files.some((f) => {
+    try {
+      const fp = path.join(torrent.path, f.path);
+      return fs.existsSync(fp) && fs.statSync(fp).size > 0;
+    } catch (e) { return false; }
+  });
+}
+
+async function verifyRangePiecesFromDisk(torrent, fromPiece, toPiece, batchSize = 8) {
+  if (!torrent || torrent.destroyed || !torrent.store || !torrent._hashes?.length || !torrent.bitfield) {
+    return 0;
+  }
+  const total = torrent._hashes.length;
+  const start = Math.max(0, Math.floor(fromPiece));
+  const end = Math.min(total - 1, Math.floor(toPiece));
+  if (end < start) return 0;
+
+  let hasUnverified = false;
+  for (let k = start; k <= end; k++) {
+    if (!torrent.bitfield.get(k)) {
+      hasUnverified = true;
+      break;
+    }
+  }
+  if (!hasUnverified || !hasExistingTorrentFilesOnDisk(torrent)) return 0;
+
+  let restored = 0;
+  for (let i = start; i <= end; i += batchSize) {
+    if (torrent.destroyed) return restored;
+    const batch = [];
+    for (let j = i; j <= Math.min(end, i + batchSize - 1); j++) {
+      batch.push(verifyTorrentPieceFromDisk(torrent, j));
+    }
+    const results = await Promise.all(batch);
+    for (const ok of results) if (ok) restored++;
+    if (i + batchSize <= end) {
+      await new Promise((r) => setImmediate(r));
+    }
+  }
+  return restored;
+}
+
+function verifyExistingPiecesFromDisk(torrent) {
+  try {
+    if (!torrent || torrent.destroyed || !torrent.store || !torrent._hashes?.length || !torrent.files?.length) return;
+    if (!hasExistingTorrentFilesOnDisk(torrent)) return;
+
+    const total = torrent._hashes.length;
+    (async () => {
+      // Verify the initial head pieces sequentially so metadata/moov atoms restore quickly.
+      const headEnd = Math.min(total - 1, 19);
+      let restored = await verifyRangePiecesFromDisk(torrent, 0, headEnd, 1);
+      if (headEnd + 1 < total && !torrent.destroyed) {
+        restored += await verifyRangePiecesFromDisk(torrent, headEnd + 1, total - 1, 8);
+      }
+      if (restored > 0) {
+        console.log(`[TorrentManager] Verified ${restored} cached piece(s) from disk for ${torrent.name}`);
+      }
+    })().catch(() => {});
+  } catch (e) { /* ignore */ }
+}
+
 async function addTorrent(torrentSource) {
   const client = await getTorrentClient();
   
@@ -931,87 +1012,6 @@ async function addTorrent(torrentSource) {
         if (torrent.torrentFile) writeCachedTorrent(torrent.infoHash, Buffer.from(torrent.torrentFile));
       } catch (e) { /* best effort */ }
     });
-
-function verifyTorrentPieceFromDisk(torrent, idx) {
-  return new Promise((res) => {
-    if (!torrent || torrent.destroyed || !torrent.bitfield || !torrent._hashes?.[idx] || torrent.bitfield.get(idx)) {
-      return res(false);
-    }
-    torrent._verifyPiece(idx, (err, match) => {
-      if (!err && match && !torrent.destroyed && torrent.bitfield && !torrent.bitfield.get(idx)) {
-        try {
-          torrent._markVerified(idx);
-          return res(true);
-        } catch (e) { /* ignore */ }
-      }
-      res(false);
-    });
-  });
-}
-
-function hasExistingTorrentFilesOnDisk(torrent) {
-  if (!torrent || torrent.destroyed || !torrent.files?.length) return false;
-  return torrent.files.some((f) => {
-    try {
-      const fp = path.join(torrent.path, f.path);
-      return fs.existsSync(fp) && fs.statSync(fp).size > 0;
-    } catch (e) { return false; }
-  });
-}
-
-async function verifyRangePiecesFromDisk(torrent, fromPiece, toPiece, batchSize = 8) {
-  if (!torrent || torrent.destroyed || !torrent.store || !torrent._hashes?.length || !torrent.bitfield) {
-    return 0;
-  }
-  const total = torrent._hashes.length;
-  const start = Math.max(0, Math.floor(fromPiece));
-  const end = Math.min(total - 1, Math.floor(toPiece));
-  if (end < start) return 0;
-
-  let hasUnverified = false;
-  for (let k = start; k <= end; k++) {
-    if (!torrent.bitfield.get(k)) {
-      hasUnverified = true;
-      break;
-    }
-  }
-  if (!hasUnverified || !hasExistingTorrentFilesOnDisk(torrent)) return 0;
-
-  let restored = 0;
-  for (let i = start; i <= end; i += batchSize) {
-    if (torrent.destroyed) return restored;
-    const batch = [];
-    for (let j = i; j <= Math.min(end, i + batchSize - 1); j++) {
-      batch.push(verifyTorrentPieceFromDisk(torrent, j));
-    }
-    const results = await Promise.all(batch);
-    for (const ok of results) if (ok) restored++;
-    if (i + batchSize <= end) {
-      await new Promise((r) => setImmediate(r));
-    }
-  }
-  return restored;
-}
-
-function verifyExistingPiecesFromDisk(torrent) {
-  try {
-    if (!torrent || torrent.destroyed || !torrent.store || !torrent._hashes?.length || !torrent.files?.length) return;
-    if (!hasExistingTorrentFilesOnDisk(torrent)) return;
-
-    const total = torrent._hashes.length;
-    (async () => {
-      // Verify the initial head pieces sequentially so metadata/moov atoms restore quickly.
-      const headEnd = Math.min(total - 1, 19);
-      let restored = await verifyRangePiecesFromDisk(torrent, 0, headEnd, 1);
-      if (headEnd + 1 < total && !torrent.destroyed) {
-        restored += await verifyRangePiecesFromDisk(torrent, headEnd + 1, total - 1, 8);
-      }
-      if (restored > 0) {
-        console.log(`[TorrentManager] Verified ${restored} cached piece(s) from disk for ${torrent.name}`);
-      }
-    })().catch(() => {});
-  } catch (e) { /* ignore */ }
-}
 
     torrent.once('ready', () => {
       console.log(`[TorrentManager] Torrent ready: ${torrent.name}`);
@@ -3550,7 +3550,7 @@ app.get('/api/torrent/stream', async (req, res) => {
       firstByteTimer = setTimeout(() => {
         if (bytesRead === 0 && !headersFlushed && !res.writableEnded) {
           timedOut = true;
-          console.log(`[TorrentStream] No data after 25s for range ${start}-${end} — returning 503 to prevent 524/empty 206.`);
+          console.log(`[TorrentStream] No data after 25s for range ${start}-${servedEnd} — returning 503 to prevent 524/empty 206.`);
           try { stream.destroy(); } catch (e) {}
           if (!res.headersSent) {
             res.status(503);
