@@ -793,32 +793,46 @@ export default function Player({
   useEffect(() => { toggleFullscreenRef.current = toggleFullscreen; });
   useEffect(() => { toggleTheaterRef.current = toggleTheater; });
 
-  // Register global keyboard shortcuts
+  const currentVideoRef = useRef(currentVideo);
+  currentVideoRef.current = currentVideo;
+  const showResumePromptRef = useRef(false);
+
+  // Register global keyboard shortcuts (capture phase prevents focused <button> Space double-toggle)
   useEffect(() => {
     const handleKeyDown = (e) => {
-      // Don't fire shortcuts when focus is in a text input / editable element
-      const tag = document.activeElement?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || document.activeElement?.isContentEditable) return;
+      const activeEl = document.activeElement;
+      const tag = activeEl?.tagName?.toLowerCase() || '';
+      const inputType = tag === 'input' ? String(activeEl.type || 'text').toLowerCase() : '';
+      const isTextEditable =
+        (tag === 'input' && !['range', 'button', 'checkbox', 'radio'].includes(inputType)) ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        Boolean(activeEl?.isContentEditable);
+      if (isTextEditable) return;
 
-      // Allow default TV remote D-pad focus navigation unless focus is in the player or it is fullscreen.
+      // Don't hijack keys while a modal dialog (Add link, Settings, Shortcuts, Auth) is open.
+      if (document.querySelector('[role="dialog"]') && e.key !== 'Escape') return;
+
+      // On TV browsers without fullscreen, let D-pad arrows navigate UI outside the player.
       const isArrowKey = e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown';
-      if (isArrowKey) {
-        const isFocusInPlayer = playerRef.current?.contains(document.activeElement);
-        const isPlayerFullscreen = !!document.fullscreenElement;
+      if (isArrowKey && isTvBrowser) {
+        const isFocusInPlayer = playerRef.current?.contains(activeEl);
+        const isPlayerFullscreen = Boolean(getNativeFullscreenElement() || isImmersiveRef.current);
         if (!isFocusInPlayer && !isPlayerFullscreen) {
           return;
         }
       }
 
       const video = videoRef.current;
+      const activeVideo = currentVideoRef.current;
 
       switch (e.key) {
         case ' ':
         case 'Spacebar':
+          if (!video || (!activeVideo && !video.currentSrc)) return;
           e.preventDefault();
-          if (!video || (!currentVideo && !video.currentSrc)) return;
-          // Ignore Space when resume prompt is open - user must explicitly choose Resume/Start Over
-          if (showResumePrompt) return;
+          e.stopPropagation();
+          if (showResumePromptRef.current) return;
           if (video.paused) {
             video.play().catch(() => {});
           } else {
@@ -826,40 +840,45 @@ export default function Player({
           }
           break;
         case 'ArrowLeft':
+          if (!video || (!activeVideo && !video.currentSrc)) return;
           e.preventDefault();
           if (skipRef.current) skipRef.current(-10);
           break;
         case 'ArrowRight':
+          if (!video || (!activeVideo && !video.currentSrc)) return;
           e.preventDefault();
           if (skipRef.current) skipRef.current(10);
           break;
         case 'ArrowUp':
+          if (!video || (!activeVideo && !video.currentSrc)) return;
           e.preventDefault();
-          if (!video) return;
           video.volume = Math.min(1, parseFloat((video.volume + 0.1).toFixed(2)));
           break;
         case 'ArrowDown':
+          if (!video || (!activeVideo && !video.currentSrc)) return;
           e.preventDefault();
-          if (!video) return;
           video.volume = Math.max(0, parseFloat((video.volume - 0.1).toFixed(2)));
           break;
         case 'm':
         case 'M':
-          if (!video) return;
+          if (!video || (!activeVideo && !video.currentSrc)) return;
+          e.preventDefault();
           video.muted = !video.muted;
           break;
         case 'f':
         case 'F':
+          if (!video || (!activeVideo && !video.currentSrc)) return;
           e.preventDefault();
           if (toggleFullscreenRef.current) toggleFullscreenRef.current();
           break;
         case 't':
         case 'T':
+          if (!video || (!activeVideo && !video.currentSrc)) return;
           e.preventDefault();
           if (toggleTheaterRef.current) toggleTheaterRef.current();
           break;
         case 'Escape':
-          if (showResumePrompt) {
+          if (showResumePromptRef.current) {
             e.preventDefault();
             handleResumePlayback(false); // Treat Escape as "Start Over"
           } else if (isImmersiveRef.current) {
@@ -873,9 +892,9 @@ export default function Player({
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showPlaceholder]);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, []);
 
   // Layout State
   const [videoRotation, setVideoRotation] = useState(0);
@@ -887,6 +906,7 @@ export default function Player({
   // Resume Progress State
   const [resumeTime, setResumeTime] = useState(0);
   const [showResumePrompt, setShowResumePrompt] = useState(false);
+  showResumePromptRef.current = showResumePrompt;
   const resumeTimeoutRef = useRef(null);
 
   // Manual Seek Offsets
