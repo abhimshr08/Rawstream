@@ -729,13 +729,13 @@ body.is-fullscreen-active .app-container > .main-layout,
     padding: 0;
   }
 
-  /* Compact controls bar in mobile landscape so it never crowds the video */
+  /* Compact, centered controls bar in landscape fullscreen */
   .player-container:fullscreen .video-controls,
   .player-container:-webkit-full-screen .video-controls,
   .player-container.immersive .video-controls {
     padding: 0.55rem 0.9rem calc(0.45rem + env(safe-area-inset-bottom, 0px)) !important;
-    margin: 0 !important;
-    max-width: min(94vw, 760px) !important;
+    margin: 0 auto !important;
+    max-width: min(94vw, 960px) !important;
     gap: 0.35rem !important;
   }
 
