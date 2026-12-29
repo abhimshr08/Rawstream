@@ -368,6 +368,7 @@ export default function App() {
   const [activeTorrentInfo, setActiveTorrentInfo] = useState(null);
   const torrentPollInterval = useRef(null);
   const resolvedTitleSyncedRef = useRef(new Set());
+  const addToHistoryRef = useRef(null);
 
   const isPlaceholderTorrentTitle = (title) => {
     const clean = String(title || '').trim().toLowerCase();
@@ -378,15 +379,19 @@ export default function App() {
     setTorrentStats(stats);
     const resolvedName = String(stats?.name || '').trim();
     if (!resolvedName || isPlaceholderTorrentTitle(resolvedName)) return;
+    let updatedForHistory = null;
     setCurrentVideo((prev) => {
       if (!prev || prev.service !== 'torrent' || !isPlaceholderTorrentTitle(prev.title)) return prev;
       const updated = { ...prev, title: resolvedName };
       if (!resolvedTitleSyncedRef.current.has(prev.id)) {
         resolvedTitleSyncedRef.current.add(prev.id);
-        void addToHistory(updated);
+        updatedForHistory = updated;
       }
       return updated;
     });
+    if (updatedForHistory && addToHistoryRef.current) {
+      void addToHistoryRef.current(updatedForHistory);
+    }
   }, []);
 
   // References
@@ -772,6 +777,7 @@ export default function App() {
       addToast('Connection error: Failed to save history', 'error');
     }
   };
+  addToHistoryRef.current = addToHistory;
 
   const deleteHistoryItem = async (id, e) => {
     if (e) e.stopPropagation();
