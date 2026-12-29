@@ -75,6 +75,97 @@ function verifyPassword(user, password) {
   return false;
 }
 
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_IP_MAX_FAILURES = 20;
+const AUTH_USER_MAX_FAILURES = 8;
+const REGISTER_IP_MAX = 10;
+const isolateThrottle = new Map();
+
+function getClientIp(request) {
+  const cfIp = request.headers.get('CF-Connecting-IP');
+  if (cfIp) return cfIp.trim();
+  const xff = request.headers.get('X-Forwarded-For');
+  if (xff) return xff.split(',')[0].trim();
+  return 'unknown';
+}
+
+function authThrottleKeys(request, username) {
+  const ip = getClientIp(request);
+  const user = String(username || '').trim().toLowerCase().slice(0, 64);
+  return user ? [`ip:${ip}`, `user:${user}`] : [`ip:${ip}`];
+}
+
+function remainingThrottleMsFromMap(keys, storeObj) {
+  const now = Date.now();
+  let remaining = 0;
+  for (const key of keys) {
+    const entry = storeObj instanceof Map ? storeObj.get(key) : storeObj?.[key];
+    if (entry && entry.blockedUntil > now) {
+      remaining = Math.max(remaining, entry.blockedUntil - now);
+    }
+  }
+  return remaining;
+}
+
+function recordThrottleInStore(keys, storeObj, { ipLimit = AUTH_IP_MAX_FAILURES, userLimit = AUTH_USER_MAX_FAILURES } = {}) {
+  const now = Date.now();
+  for (const key of keys) {
+    const prev = storeObj instanceof Map ? storeObj.get(key) : storeObj[key];
+    const entry = prev ? { ...prev } : { count: 0, first: now, blockedUntil: 0 };
+    if (now - entry.first > AUTH_WINDOW_MS) {
+      entry.count = 0;
+      entry.first = now;
+      entry.blockedUntil = 0;
+    }
+    entry.count += 1;
+    const limit = (key.startsWith('ip:') || key.startsWith('reg_ip:')) ? ipLimit : userLimit;
+    if (entry.count >= limit) {
+      entry.blockedUntil = now + AUTH_WINDOW_MS;
+    }
+    if (storeObj instanceof Map) {
+      if (storeObj.size > 2000) {
+        const oldest = storeObj.keys().next().value;
+        if (oldest !== undefined) storeObj.delete(oldest);
+      }
+      storeObj.set(key, entry);
+    } else {
+      storeObj[key] = entry;
+    }
+  }
+  if (!(storeObj instanceof Map)) {
+    for (const [k, v] of Object.entries(storeObj)) {
+      if (!v || (now - v.first > AUTH_WINDOW_MS && (!v.blockedUntil || v.blockedUntil <= now))) {
+        delete storeObj[k];
+      }
+    }
+  }
+}
+
+function clearThrottleInStore(keys, storeObj) {
+  let changed = false;
+  for (const key of keys) {
+    if (storeObj instanceof Map) {
+      if (storeObj.delete(key)) changed = true;
+    } else if (storeObj && Object.prototype.hasOwnProperty.call(storeObj, key)) {
+      delete storeObj[key];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function throttledResponse(request, remainingMs, message = 'Too many failed attempts. Try again in a few minutes.') {
+  const retryAfter = String(Math.max(1, Math.ceil(remainingMs / 1000)));
+  return new Response(JSON.stringify({ error: message }), {
+    status: 429,
+    headers: {
+      'Content-Type': 'application/json',
+      'Retry-After': retryAfter,
+      ...corsHeaders(request)
+    }
+  });
+}
+
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 function generateRecoveryKey() {
   const bytes = crypto.randomBytes(12);
@@ -384,7 +475,23 @@ export default {
           return jsonResponse(request, { error: 'Password must be between 6 and 4096 characters' }, 400);
         }
 
+        const regKeys = [`reg_ip:${getClientIp(request)}`];
+        const isoRegRemain = remainingThrottleMsFromMap(regKeys, isolateThrottle);
+        if (isoRegRemain > 0) {
+          return throttledResponse(request, isoRegRemain, 'Too many registration attempts. Try again later.');
+        }
+
         return await withDb(env, async (client) => {
+          const throttleStore = await readDoc(client, 'auth-throttle.json', {});
+          const dbRegRemain = remainingThrottleMsFromMap(regKeys, throttleStore);
+          if (dbRegRemain > 0) {
+            for (const k of regKeys) if (throttleStore[k]) isolateThrottle.set(k, throttleStore[k]);
+            return throttledResponse(request, dbRegRemain, 'Too many registration attempts. Try again later.');
+          }
+          recordThrottleInStore(regKeys, isolateThrottle, { ipLimit: REGISTER_IP_MAX, userLimit: REGISTER_IP_MAX });
+          recordThrottleInStore(regKeys, throttleStore, { ipLimit: REGISTER_IP_MAX, userLimit: REGISTER_IP_MAX });
+          await writeDoc(client, 'auth-throttle.json', throttleStore);
+
           const users = await readDoc(client, 'users.json', {});
           if (users[cleanUsername]) {
             return jsonResponse(request, { error: 'Username already exists' }, 400);
@@ -425,12 +532,32 @@ export default {
           return jsonResponse(request, { error: 'Invalid username or password' }, 400);
         }
 
+        const throttleKeys = authThrottleKeys(request, cleanUsername);
+        const isoRemain = remainingThrottleMsFromMap(throttleKeys, isolateThrottle);
+        if (isoRemain > 0) {
+          return throttledResponse(request, isoRemain);
+        }
+
         return await withDb(env, async (client) => {
+          const throttleStore = await readDoc(client, 'auth-throttle.json', {});
+          const dbRemain = remainingThrottleMsFromMap(throttleKeys, throttleStore);
+          if (dbRemain > 0) {
+            for (const k of throttleKeys) if (throttleStore[k]) isolateThrottle.set(k, throttleStore[k]);
+            return throttledResponse(request, dbRemain);
+          }
+
           const users = await readDoc(client, 'users.json', {});
           const user = users[cleanUsername];
           const passwordOk = user ? verifyPassword(user, password) : verifyPassword(DUMMY_USER, password);
           if (!user || !passwordOk) {
+            recordThrottleInStore(throttleKeys, isolateThrottle);
+            recordThrottleInStore(throttleKeys, throttleStore);
+            await writeDoc(client, 'auth-throttle.json', throttleStore);
             return jsonResponse(request, { error: 'Invalid username or password' }, 401);
+          }
+          clearThrottleInStore(throttleKeys, isolateThrottle);
+          if (clearThrottleInStore(throttleKeys, throttleStore)) {
+            await writeDoc(client, 'auth-throttle.json', throttleStore);
           }
           if (user.passwordAlgo !== 'scrypt') {
             const upgraded = hashPassword(password);
@@ -524,12 +651,32 @@ export default {
           return jsonResponse(request, { error: 'Invalid username or recovery key' }, 403);
         }
 
+        const throttleKeys = authThrottleKeys(request, cleanUsername);
+        const isoRemain = remainingThrottleMsFromMap(throttleKeys, isolateThrottle);
+        if (isoRemain > 0) {
+          return throttledResponse(request, isoRemain);
+        }
+
         return await withDb(env, async (client) => {
+          const throttleStore = await readDoc(client, 'auth-throttle.json', {});
+          const dbRemain = remainingThrottleMsFromMap(throttleKeys, throttleStore);
+          if (dbRemain > 0) {
+            for (const k of throttleKeys) if (throttleStore[k]) isolateThrottle.set(k, throttleStore[k]);
+            return throttledResponse(request, dbRemain);
+          }
+
           const users = await readDoc(client, 'users.json', {});
           const user = users[cleanUsername];
           const keyOk = verifyRecoveryKey(user, recoveryKey);
           if (!user || user.isAdmin || !keyOk) {
+            recordThrottleInStore(throttleKeys, isolateThrottle);
+            recordThrottleInStore(throttleKeys, throttleStore);
+            await writeDoc(client, 'auth-throttle.json', throttleStore);
             return jsonResponse(request, { error: 'Invalid username or recovery key' }, 401);
+          }
+          clearThrottleInStore(throttleKeys, isolateThrottle);
+          if (clearThrottleInStore(throttleKeys, throttleStore)) {
+            await writeDoc(client, 'auth-throttle.json', throttleStore);
           }
           const upgraded = hashPassword(newPassword);
           const nextRecoveryKey = generateRecoveryKey();
