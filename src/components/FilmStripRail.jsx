@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Play } from 'lucide-react';
+import gsap from 'gsap';
+import { useGSAP } from '@gsap/react';
 import { createCylinderEngine, paintPosterCanvas } from '../utils/cylinderRenderer';
 import {
   cleanMovieTitle,
@@ -385,6 +387,17 @@ export default function FilmStripRail({
     };
   }, [activeIndex, isFlat, items, posters]);
 
+  const railSectionRef = useRef(null);
+
+  useGSAP(() => {
+    if (reduceMotion || isPlayerActive || items.length === 0) return;
+    gsap.fromTo(
+      '.cylinder-stage, .film-strip-track',
+      { scale: 0.97, opacity: 0 },
+      { scale: 1, opacity: 1, duration: 0.55, ease: 'power3.out', clearProps: 'transform,opacity' }
+    );
+  }, { scope: railSectionRef, dependencies: [isPlayerActive, items.length, reduceMotion] });
+
   if (items.length === 0) return null;
 
   const stepCarousel = (delta) => {
@@ -458,6 +471,7 @@ export default function FilmStripRail({
 
   return (
     <section
+      ref={railSectionRef}
       className={`film-strip-section ${isFlat ? 'is-flat' : 'is-cylindrical'}`}
       aria-label="Continue watching"
     >

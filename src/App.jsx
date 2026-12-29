@@ -20,6 +20,11 @@ import TorrentStats from './components/TorrentStats';
 import TorrentFilesExplorer from './components/TorrentFilesExplorer';
 import { useGoogleAuth } from './hooks/useGoogleAuth';
 import { appendHevcQuery } from './utils/mediaCapabilities';
+import gsap from 'gsap';
+import { useGSAP } from '@gsap/react';
+import { animateModalOpen, animateStaggerUp, animatePlayerStageIn } from './utils/gsapPresets';
+
+gsap.registerPlugin(useGSAP);
 import {
   mockGetHistory,
   mockAddHistory,
@@ -831,6 +836,46 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, [session.token, isOfflineMode]);
+
+  const appRootRef = useRef(null);
+
+  // Header & Footer subtle entrance once config resolves
+  useGSAP(() => {
+    if (!backendUrlResolved || disableFx) return;
+    animateStaggerUp('.app-header .header-logo, .app-header .header-actions > *', {
+      y: -10,
+      duration: 0.45,
+      stagger: 0.045,
+      reduceMotion: disableFx,
+    });
+  }, { scope: appRootRef, dependencies: [backendUrlResolved] });
+
+  // Smooth modal pop-ins (Add link, Settings, Shortcuts, 18+ Consent)
+  useGSAP(() => {
+    if (showAddModal) animateModalOpen('.is-modal-card', disableFx);
+  }, { scope: appRootRef, dependencies: [showAddModal] });
+
+  useGSAP(() => {
+    if (showSettings) animateModalOpen('.settings-dialog', disableFx);
+  }, { scope: appRootRef, dependencies: [showSettings] });
+
+  useGSAP(() => {
+    if (showShortcuts) {
+      animateModalOpen('.shortcuts-dialog-modal', disableFx);
+      animateStaggerUp('.shortcuts-list > *', { y: 8, duration: 0.3, stagger: 0.025, delay: 0.08, reduceMotion: disableFx });
+    }
+  }, { scope: appRootRef, dependencies: [showShortcuts] });
+
+  useGSAP(() => {
+    if (pendingAdultGate) animateModalOpen('.shortcuts-modal', disableFx);
+  }, { scope: appRootRef, dependencies: [Boolean(pendingAdultGate)] });
+
+  // Player stage transition when opening a video
+  useGSAP(() => {
+    if (currentVideo?.id) {
+      animatePlayerStageIn('.cinema-player-stage, #player-section', disableFx);
+    }
+  }, { scope: appRootRef, dependencies: [currentVideo?.id] });
 
   useEffect(() => {
     const uname = session.username || 'guest';
@@ -1968,7 +2013,7 @@ export default function App() {
   };
 
   return (
-    <div className={`app-container ${isPlayerPlaying ? 'lights-down' : ''}`} onDragOver={(e) => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)} onDrop={async (e) => {
+    <div ref={appRootRef} className={`app-container ${isPlayerPlaying ? 'lights-down' : ''}`} onDragOver={(e) => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)} onDrop={async (e) => {
       e.preventDefault();
       setDragOver(false);
       const files = e.dataTransfer.files;

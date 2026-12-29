@@ -1,7 +1,17 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Play, Download, Video, Check } from 'lucide-react';
+import { useGSAP } from '@gsap/react';
+import { animateStaggerUp } from '../utils/gsapPresets';
 
 export default function TorrentFilesExplorer({ torrentInfo, onPlayFile, currentVideo, apiBaseUrl = '' }) {
+  const containerRef = useRef(null);
+  const fileCount = torrentInfo?.files?.length || 0;
+
+  useGSAP(() => {
+    if (!containerRef.current) return;
+    animateStaggerUp('.file-row', { y: 10, duration: 0.32, stagger: 0.03 });
+  }, { scope: containerRef, dependencies: [torrentInfo?.infoHash, fileCount] });
+
   if (!torrentInfo || !torrentInfo.files) return null;
 
   const isPlayableVideo = (filename) => {
@@ -29,7 +39,7 @@ export default function TorrentFilesExplorer({ torrentInfo, onPlayFile, currentV
   };
 
   return (
-    <div className="torrent-files-card glass-panel">
+    <div ref={containerRef} className="torrent-files-card glass-panel">
       <div className="stats-header" style={{ marginBottom: '0.85rem', borderBottom: '1px solid rgba(15, 23, 42, 0.08)', paddingBottom: '0.65rem' }}>
         <h4 style={{ margin: 0, fontSize: '0.95rem', fontWeight: '600', color: 'var(--ink)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
           <Video size={16} style={{ color: 'var(--velvet)' }} />
