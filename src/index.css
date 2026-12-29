@@ -925,6 +925,15 @@ body.is-fullscreen-active .app-container > .main-layout,
   z-index: 1;
 }
 
+video::cue {
+  background-color: rgba(8, 11, 24, 0.72);
+  color: #f8fafc;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
+  font-size: clamp(1rem, 2.1vw, 1.45rem);
+  line-height: 1.38;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+}
+
 .player-container .video-controls {
   z-index: 20;
 }

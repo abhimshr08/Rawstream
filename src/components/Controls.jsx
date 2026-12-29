@@ -427,11 +427,27 @@ export default function Controls({
     });
 
     // Sync showing state of tracks
+    const liftCues = (track) => {
+      if (!track?.cues) return;
+      for (let c = 0; c < track.cues.length; c++) {
+        const cue = track.cues[c];
+        if (cue && (cue.line === 'auto' || cue.line === -1)) {
+          cue.snapToLines = true;
+          cue.line = -2.5;
+        }
+      }
+    };
+
     const syncTimeout = setTimeout(() => {
       const tracks = video.textTracks;
       for (let i = 0; i < tracks.length; i++) {
         if (tracks[i].label === activeSubtitle) {
           tracks[i].mode = 'showing';
+          liftCues(tracks[i]);
+          if (!tracks[i]._rsCueLifted) {
+            tracks[i]._rsCueLifted = true;
+            tracks[i].addEventListener('cuechange', () => liftCues(tracks[i]));
+          }
         } else if (activeSubtitle === 'off') {
           tracks[i].mode = 'disabled';
         } else {
