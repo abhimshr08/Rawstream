@@ -28,6 +28,11 @@ import {
   mockUpdateHistoryProgress
 } from './utils/mockBackend';
 import { getTorrentInfoFromBuffer, parseMagnetUri } from './utils/torrentParser';
+import {
+  isAdultTorrentCandidate,
+  hasAdultConsent,
+  grantAdultConsent
+} from './utils/contentGate';
 
 const isTvBrowser = typeof navigator !== 'undefined' && (
   /SmartTV|Tizen|WebOS|LG\sBrowser|LG\sTV|JioSphere|Jio\sSphere|JioPages|Jio\sPages|SamsungTV|SonyTV|AppleTV|Panasonic|Philips|Viera|Roku|Opera\sTV|NetCast|DuneHD|Vizio/i.test(navigator.userAgent)
@@ -313,6 +318,7 @@ export default function App() {
   }, [disableFx]);
   const [showAdmin, setShowAdmin] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [pendingAdultGate, setPendingAdultGate] = useState(null);
   const [showDebug, setShowDebug] = useState(false);
   const [debugLogs, setDebugLogs] = useState('[App started. Awaiting video stream...]');
   const [dragOver, setDragOver] = useState(false);
@@ -684,6 +690,13 @@ export default function App() {
 
   // History Actions
   const addToHistory = async (videoObj) => {
+    if (
+      videoObj &&
+      isAdultTorrentCandidate({ infoHash: videoObj.id, title: videoObj.title, magnetUri: videoObj.originalUrl }) &&
+      !hasAdultConsent(videoObj.id)
+    ) {
+      return;
+    }
     const targetSession = session;
     if (!targetSession?.token) return;
 
@@ -736,6 +749,7 @@ export default function App() {
         const data = await res.json();
         if (!isActiveSession(targetSession)) return;
         setHistoryList(data);
+        saveLocalHistory(targetSession.username, data);
         addToast('Stream removed from history', 'info');
       } else {
         if (res.status !== 401) {
@@ -1260,7 +1274,8 @@ export default function App() {
     return videoFiles[0];
   };
 
-  const loadTorrent = async (torrentSource, resumeSource = null, explicitReqId = null) => {
+  const loadTorrent = async (torrentSource, resumeSource = null, explicitReqId = null, options = {}) => {
+    const { skipAdultGate = false } = options || {};
     const reqId = explicitReqId ?? ++loadSeqRef.current;
     const isStale = () => reqId !== loadSeqRef.current;
     setCurrentVideo(null);
@@ -1293,6 +1308,30 @@ export default function App() {
 
       if (!magnetUri) {
         magnetUri = `magnet:?xt=urn:btih:${info.infoHash}&dn=${encodeURIComponent(info.name)}`;
+      }
+
+      if (
+        !skipAdultGate &&
+        !hasAdultConsent(info.infoHash) &&
+        isAdultTorrentCandidate({
+          infoHash: info.infoHash,
+          title: info.name,
+          magnetUri,
+          files: info.files
+        })
+      ) {
+        setPlayerLoading(false);
+        setPlayerLoaderMessage('');
+        setCurrentVideo(null);
+        setTorrentStats(null);
+        setActiveTorrentInfo(null);
+        setPendingAdultGate({
+          infoHash: info.infoHash,
+          title: cleanMovieTitle(info.name || 'Torrent Title') || info.name || 'Torrent Title',
+          torrentSource,
+          resumeSource
+        });
+        return;
       }
 
       // If resuming from history, use the saved torrentFileIndex to ensure we play the same file
@@ -1468,6 +1507,29 @@ export default function App() {
               probes: backendInfo.probes || null,
               files: backendInfo.files || initialInfo.files
             };
+            if (
+              !skipAdultGate &&
+              !hasAdultConsent(mergedInfo.infoHash) &&
+              isAdultTorrentCandidate({
+                infoHash: mergedInfo.infoHash,
+                title: mergedInfo.name,
+                magnetUri,
+                files: mergedInfo.files
+              })
+            ) {
+              setPlayerLoading(false);
+              setPlayerLoaderMessage('');
+              setCurrentVideo(null);
+              setTorrentStats(null);
+              setActiveTorrentInfo(null);
+              setPendingAdultGate({
+                infoHash: mergedInfo.infoHash,
+                title: cleanMovieTitle(mergedInfo.name || 'Torrent Title') || mergedInfo.name || 'Torrent Title',
+                torrentSource,
+                resumeSource
+              });
+              return;
+            }
             setActiveTorrentInfo(mergedInfo);
             if (mergedInfo.files && mergedInfo.files.length > 0) {
               // Use saved file index from history if available, otherwise find preferred file
@@ -1700,6 +1762,19 @@ export default function App() {
       </div>
     );
   }
+
+  const handleDeclineAdultGate = (showMessage = false) => {
+    const infoHash = pendingAdultGate?.infoHash;
+    setPendingAdultGate(null);
+    clearInput();
+    if (infoHash && historyList.some((h) => String(h.id).toLowerCase() === String(infoHash).toLowerCase())) {
+      void deleteHistoryItem(infoHash);
+    }
+    if (showMessage) {
+      addToast('Title not added — requires 18+ confirmation.', 'info');
+    }
+    handleLogoClick();
+  };
 
   return (
     <div className={`app-container ${isPlayerPlaying ? 'lights-down' : ''}`} onDragOver={(e) => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)} onDrop={async (e) => {
@@ -2377,6 +2452,64 @@ export default function App() {
             </div>
           </div>
         </div>
+        </div>
+      )}
+
+      {/* 18+ Explicit Consent Confirmation Modal */}
+      {pendingAdultGate && (
+        <div
+          className="shortcuts-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="adult-gate-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) handleDeclineAdultGate(false);
+          }}
+        >
+          <div className="shortcuts-modal glass-panel" style={{ maxWidth: '460px', width: '92vw', padding: '1.5rem' }}>
+            <div className="dialog-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
+              <h3 id="adult-gate-title" style={{ margin: 0, fontSize: '1.25rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <AlertCircle size={20} style={{ color: 'var(--accent-primary, #f59e0b)' }} />
+                18+ Adult Content Warning
+              </h3>
+              <button
+                type="button"
+                className="dialog-close-action"
+                aria-label="Decline and return home"
+                onClick={() => handleDeclineAdultGate(false)}
+                style={{ background: 'none', border: 'none', color: 'var(--text-dimmed)', cursor: 'pointer' }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <p style={{ margin: '0 0 0.75rem 0', fontSize: '0.95rem', lineHeight: '1.5', color: 'var(--ink)' }}>
+              <strong>{pendingAdultGate.title}</strong> appears to contain sexually explicit / adult (18+) material.
+            </p>
+            <p style={{ margin: '0 0 1.25rem 0', fontSize: '0.84rem', lineHeight: '1.45', color: 'var(--muted)' }}>
+              Confirm you are 18 years or older and consent before adding this title to your library or playing it. If you decline, nothing is saved to your carousel.
+            </p>
+            <div style={{ display: 'flex', gap: '0.65rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="reset-fields-action"
+                onClick={() => handleDeclineAdultGate(true)}
+              >
+                Under 18 / Go back
+              </button>
+              <button
+                type="button"
+                className="load-media-action cinema-primary-btn"
+                onClick={() => {
+                  const gate = pendingAdultGate;
+                  grantAdultConsent(gate.infoHash);
+                  setPendingAdultGate(null);
+                  void loadTorrent(gate.torrentSource, gate.resumeSource, null, { skipAdultGate: true });
+                }}
+              >
+                I am 18+ — Add &amp; Play
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
