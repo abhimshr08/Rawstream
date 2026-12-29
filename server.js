@@ -2094,7 +2094,7 @@ app.get('/api/probe', async (req, res) => {
       let probeStderr = '';
       if (isTorrentProbe) {
         try {
-          const fastRes = await execFilePromise(FFPROBE, [...baseArgs, '-seekable', '0', ...tailArgs], { timeout: 15000 });
+          const fastRes = await execFilePromise(FFPROBE, [...baseArgs, '-seekable', '0', ...tailArgs], { timeout: 30000 });
           const fastMeta = JSON.parse(fastRes.stdout || '{}');
           if (Array.isArray(fastMeta.streams) && fastMeta.streams.length > 0) {
             stdout = fastRes.stdout;
@@ -2199,14 +2199,27 @@ app.get('/api/probe', async (req, res) => {
       // browser; forcing a transcode only adds an FFmpeg stage that also has to
       // wait on the same slow pieces, so nothing ever reaches the player. Only
       // containers the browser genuinely cannot demux need the transcode path.
+      const errText = `${err?.message || ''}\n${err?.stderr || ''}`;
+      const fallbackBrokenMp4Index = /Cannot find an index entry before timestamp|Missing key frame while searching for timestamp/i.test(errText);
       const nativeContainers = ['.mp4', '.m4v', '.mov', '.webm'];
       // Unknown extension (metadata not resolved yet): let the browser try the
       // native path first. Forcing a transcode here only adds an FFmpeg stage
       // that has to wait on the same slow pieces and can never start.
-      const fallbackNeedsTranscode = torrentExt ? !nativeContainers.includes(torrentExt) : false;
-      console.log(`[Probe] Torrent probe failed/timed out. Applying smart fallback for ext: ${torrentExt || '(unknown)'} -> needsTranscode=${fallbackNeedsTranscode}`);
+      // Exception: if ffprobe already saw a broken MP4 edit-list/index before timing out,
+      // force sequential HLS remux so Chrome doesn't walk the entire file.
+      const fallbackNeedsTranscode = fallbackBrokenMp4Index || (torrentExt ? !nativeContainers.includes(torrentExt) : false);
+      if (fallbackBrokenMp4Index) {
+        try {
+          const targetObj = new URL(resolvedUrl);
+          const infoHash = targetObj.searchParams.get('infoHash');
+          const fileIndex = targetObj.searchParams.get('fileIndex') || '0';
+          if (infoHash) updateCachedTorrentDuration(infoHash, 0, { fileIndex, needsTranscode: true, brokenMp4Index: true });
+        } catch (e) { /* ignore */ }
+      }
+      console.log(`[Probe] Torrent probe failed/timed out. Applying smart fallback for ext: ${torrentExt || '(unknown)'} -> needsTranscode=${fallbackNeedsTranscode} brokenMp4Index=${fallbackBrokenMp4Index}`);
       res.json({
         needsTranscode: fallbackNeedsTranscode,
+        brokenMp4Index: fallbackBrokenMp4Index,
         container: (torrentExt || '.mp4').replace('.', ''),
         videoCodec: 'h264',
         audioCodec: 'aac',
