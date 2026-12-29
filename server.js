@@ -368,6 +368,24 @@ async function getTorrentClient() {
         TorrentClass.prototype._updateWire.__patched = true;
         console.log('[WebTorrent Patch] Successfully patched Torrent._updateWire');
       }
+
+      // Node 17+ removes native OpenSSL RC4, causing bittorrent-protocol's JS
+      // fallback in mse.js to XOR buffers in place. Clone outgoing views when
+      // MSE is active so shared torrent.bitfield.buffer and CacheChunkStore
+      // buffers are never scrambled in place.
+      const protoMod = await import('bittorrent-protocol');
+      const WireClass = protoMod?.default || protoMod;
+      if (WireClass?.prototype && !WireClass.prototype._push?.__patched) {
+        const origPush = WireClass.prototype._push;
+        WireClass.prototype._push = function (data) {
+          if (this._encryptor?._isEncrypted && data && ArrayBuffer.isView(data)) {
+            data = new Uint8Array(data);
+          }
+          return origPush.call(this, data);
+        };
+        WireClass.prototype._push.__patched = true;
+        console.log('[WebTorrent Patch] Successfully patched Wire._push (MSE copy-on-write)');
+      }
     } catch (e) {
       console.warn('[WebTorrent Patch] Patch failed:', e && e.message);
     }
@@ -511,11 +529,15 @@ function reannounceTorrent(torrent, { enrichIfLowPeers = true, reason = '' } = {
   }
 }
 
-function evictDeadWires(torrent, { zeroByteIdleMs = 15000, stalledIdleMs = 30000, maxDropPerSweep = 12 } = {}) {
-  if (!torrent || torrent.destroyed || torrent.done || !Array.isArray(torrent.wires) || torrent.wires.length === 0) {
+function evictDeadWires(torrent, { minWiresToEvict = 35, cooldownMs = 30000, zeroByteIdleMs = 30000, stalledIdleMs = 45000, maxDropPerSweep = 12 } = {}) {
+  if (!torrent || torrent.destroyed || torrent.done || !Array.isArray(torrent.wires) || torrent.wires.length <= minWiresToEvict) {
     return 0;
   }
   const now = Date.now();
+  if (now - (torrent._lastWireEvictAt || 0) < cooldownMs) {
+    return 0;
+  }
+  torrent._lastWireEvictAt = now;
   let dropped = 0;
   for (const wire of torrent.wires.slice(0)) {
     if (!wire._rsConnectedAt) wire._rsConnectedAt = now;
@@ -535,12 +557,12 @@ function evictDeadWires(torrent, { zeroByteIdleMs = 15000, stalledIdleMs = 30000
     const dlSpeed = typeof wire.downloadSpeed === 'function' ? wire.downloadSpeed() : 0;
     if (!wire.peerChoking && dlSpeed > 4096) continue;
     // Give freshly unchoked peers with active outgoing requests a brief window to deliver.
-    if (!wire.peerChoking && Array.isArray(wire.requests) && wire.requests.length > 0 && connectedAge < 25000) {
+    if (!wire.peerChoking && Array.isArray(wire.requests) && wire.requests.length > 0 && connectedAge < 45000) {
       continue;
     }
 
     const deadZeroBytes = dl === 0 && connectedAge >= zeroByteIdleMs;
-    const stalledPeer = torrent.wires.length > 15 && (now - wire._rsLastByteAt) >= stalledIdleMs && dlSpeed < 1024;
+    const stalledPeer = (now - wire._rsLastByteAt) >= stalledIdleMs && dlSpeed < 1024;
     if (deadZeroBytes || stalledPeer) {
       try {
         wire.destroy();
@@ -975,9 +997,9 @@ function verifyExistingPiecesFromDisk(torrent) {
 
     const total = torrent._hashes.length;
     (async () => {
-      // Verify the initial head pieces sequentially so metadata/moov atoms restore quickly.
-      const headEnd = Math.min(total - 1, 19);
-      let restored = await verifyRangePiecesFromDisk(torrent, 0, headEnd, 1);
+      // Verify the opening ~100MB head pieces first so playback & moov checks start immediately.
+      const headEnd = Math.min(total - 1, 47);
+      let restored = await verifyRangePiecesFromDisk(torrent, 0, headEnd, 4);
       if (headEnd + 1 < total && !torrent.destroyed) {
         restored += await verifyRangePiecesFromDisk(torrent, headEnd + 1, total - 1, 8);
       }
@@ -3562,7 +3584,7 @@ app.get('/api/torrent/stream', async (req, res) => {
     }
 
     // Verify requested pieces already on disk before FileIterator asks slow peers.
-    const preVerifyEnd = Math.min(servedEndPiece, startPiece + 4);
+    const preVerifyEnd = Math.min(servedEndPiece, startPiece + 16);
     const preVerified = await verifyRangePiecesFromDisk(torrent, startPiece, preVerifyEnd, 5);
     if (preVerified > 0) {
       console.log(`[TorrentStream] Pre-verified ${preVerified} cached piece(s) from disk for range [${startPiece}..${preVerifyEnd}]`);
