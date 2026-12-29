@@ -265,7 +265,17 @@ export default function AuthOverlay({
             </div>
 
             <div className="auth-input-group">
-              <label htmlFor="login-password">Password</label>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <label htmlFor="login-password">Password</label>
+                <button
+                  type="button"
+                  className="auth-switch-btn"
+                  onClick={() => switchAuthMode('reset')}
+                  style={{ fontSize: '0.78rem', fontWeight: 500, textDecoration: 'none', opacity: 0.78 }}
+                >
+                  Forgot password?
+                </button>
+              </div>
               <div className="auth-input-wrapper">
                 <span className="auth-input-icon">
                   <Lock size={16} />
@@ -286,16 +296,6 @@ export default function AuthOverlay({
               {loading && <span className="auth-spinner" style={{ marginRight: '6px' }} />}
               <span>{loading ? 'Signing in...' : 'Sign In'}</span>
             </button>
-            <div style={{ textAlign: 'right', marginTop: '0.25rem' }}>
-              <button
-                type="button"
-                className="auth-switch-btn"
-                onClick={() => switchAuthMode('reset')}
-                style={{ fontSize: '0.8rem' }}
-              >
-                Forgot password?
-              </button>
-            </div>
           </form>
         ) : isReset ? (
           <form id="reset-form" className="auth-form" onSubmit={handleResetSubmit}>
