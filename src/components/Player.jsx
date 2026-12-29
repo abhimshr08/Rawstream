@@ -1869,6 +1869,12 @@ export default function Player({
   const checkForResumeProgress = (id) => {
     const resumeKey = `${id}:${currentVideo?.torrentFileIndex ?? ''}:${currentVideo?.streamUrl ?? ''}`;
     if (resumePromptedKeyRef.current === resumeKey) return;
+    // Mark checked immediately so a brand-new playback (starting at 0:00) never
+    // triggers a mid-session resume prompt later after seeking or rebuffering.
+    resumePromptedKeyRef.current = resumeKey;
+
+    const livePos = Number(videoRef.current?.currentTime || 0) + Number(transcodeStartTime || 0);
+    if (livePos > 15) return;
 
     const directTime = Number(currentVideo?.currentTime || 0);
     const directDuration = Number(currentVideo?.duration || 0);
@@ -1876,8 +1882,7 @@ export default function Player({
     const time = directTime > 0 ? directTime : Number(item?.currentTime || 0);
     const duration = directDuration > 0 ? directDuration : Number(item?.duration || 0);
 
-    if (time > 5 && duration > 0 && time < duration * 0.95) {
-      resumePromptedKeyRef.current = resumeKey;
+    if (time > 15 && duration > 0 && time < duration * 0.95) {
       setResumeTime(time);
       setShowResumePrompt(true);
       if (currentVideo?.service === 'torrent' && apiBaseUrl && id) {
