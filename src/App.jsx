@@ -3,7 +3,7 @@ import './index.css';
 import {
   Folder, User, LogOut, HelpCircle, HardDrive,
   Trash2, X, Plus, Clipboard, FileText, AlertCircle,
-  CheckCircle2, Info, Play, Settings, ChevronRight
+  CheckCircle2, Info, Play, Settings, ChevronRight, Key, Copy, Check
 } from 'lucide-react';
 
 import Player from './components/Player';
@@ -383,6 +383,7 @@ export default function App() {
   const [streamUrlInput, setStreamUrlInput] = useState('');
   const [detectedService, setDetectedService] = useState('unknown'); // 'google', 'onedrive', 'torrent', 'local', 'unknown'
   const [currentVideo, setCurrentVideo] = useState(null);
+  const [recoverySetupModal, setRecoverySetupModal] = useState(null); // { key, copied, loading, error }
 
   // Transco  // Loading Streams
   const [mediaDuration, setMediaDuration] = useState(0);
@@ -586,7 +587,7 @@ export default function App() {
   }, [debugLogs]);
 
   // Auth Functions
-  const handleSetSession = (username, token, isAdmin) => {
+  const handleSetSession = (username, token, isAdmin, hasRecoveryKey = true) => {
     const nextSession = { username, token, isAdmin };
     sessionRef.current = nextSession;
     clearUserScopedState(true);
@@ -596,6 +597,9 @@ export default function App() {
     localStorage.setItem('rawstream_session_is_admin', isAdmin ? 'true' : 'false');
     setShowAuth(false);
     addToast('Welcome back!', 'success');
+    if (hasRecoveryKey === false && !isAdmin && !isOfflineMode && token && !token.startsWith('mock-token-')) {
+      setRecoverySetupModal({ key: '', copied: false, loading: false, error: '' });
+    }
   };
 
   const handleClearSession = (skipBackendLogout = false, clearVideo = true) => {
@@ -736,7 +740,9 @@ export default function App() {
             if (contentType && contentType.includes('application/json')) {
               const data = await res.json();
               if (data.username && (data.isAdmin !== current.isAdmin)) {
-                handleSetSession(data.username, current.token, data.isAdmin);
+                handleSetSession(data.username, current.token, data.isAdmin, data.hasRecoveryKey);
+              } else if (data.hasRecoveryKey === false && !data.isAdmin && !isOfflineMode) {
+                setRecoverySetupModal((prev) => prev || { key: '', copied: false, loading: false, error: '' });
               }
             }
           }
@@ -867,8 +873,8 @@ export default function App() {
   }, { scope: appRootRef, dependencies: [showShortcuts] });
 
   useGSAP(() => {
-    if (pendingAdultGate) animateModalOpen('.shortcuts-modal', disableFx);
-  }, { scope: appRootRef, dependencies: [Boolean(pendingAdultGate)] });
+    if (pendingAdultGate || recoverySetupModal) animateModalOpen('.shortcuts-modal', disableFx);
+  }, { scope: appRootRef, dependencies: [Boolean(pendingAdultGate), Boolean(recoverySetupModal)] });
 
   // Player stage transition when opening a video
   useGSAP(() => {
@@ -2805,6 +2811,121 @@ export default function App() {
                 I am 18+ — Add &amp; Play
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Existing-user Recovery Key Setup Pop-up */}
+      {recoverySetupModal && !showAuth && (
+        <div
+          className="shortcuts-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="recovery-setup-title"
+        >
+          <div className="shortcuts-modal glass-panel" style={{ maxWidth: '460px', width: '92vw', padding: '1.5rem' }}>
+            <div className="dialog-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
+              <h3 id="recovery-setup-title" style={{ margin: 0, fontSize: '1.2rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <Key size={18} style={{ color: 'var(--accent-primary)' }} />
+                {recoverySetupModal.key ? 'Save Your Recovery Key' : 'Generate a Recovery Key'}
+              </h3>
+              <button
+                type="button"
+                className="dialog-close-action"
+                aria-label="Remind me later"
+                onClick={() => setRecoverySetupModal(null)}
+                style={{ background: 'none', border: 'none', color: 'var(--text-dimmed)', cursor: 'pointer' }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <p style={{ margin: '0 0 1rem', color: 'var(--text-muted)', fontSize: '0.9rem', lineHeight: 1.5 }}>
+              {recoverySetupModal.key
+                ? 'Save this one-time recovery key somewhere safe. It is the only way to reset your password if you forget it.'
+                : 'Your account does not have a recovery key yet. Generate one now so you can reset your password anytime if you forget it.'}
+            </p>
+            {recoverySetupModal.error && (
+              <p style={{ margin: '0 0 0.85rem', color: '#ef4444', fontSize: '0.85rem' }}>{recoverySetupModal.error}</p>
+            )}
+            {recoverySetupModal.key ? (
+              <>
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.5rem',
+                  padding: '0.75rem 0.9rem',
+                  marginBottom: '1rem',
+                  borderRadius: '10px',
+                  background: 'rgba(99, 102, 241, 0.08)',
+                  border: '1px solid rgba(99, 102, 241, 0.28)',
+                  fontFamily: 'monospace',
+                  fontSize: '0.95rem',
+                  fontWeight: 600,
+                  letterSpacing: '0.04em'
+                }}>
+                  <span>{recoverySetupModal.key}</span>
+                  <button
+                    type="button"
+                    className="auth-switch-btn"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(recoverySetupModal.key);
+                        setRecoverySetupModal((prev) => prev ? { ...prev, copied: true } : prev);
+                        setTimeout(() => setRecoverySetupModal((prev) => prev ? { ...prev, copied: false } : prev), 2000);
+                      } catch { /* ignore */ }
+                    }}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                  >
+                    {recoverySetupModal.copied ? <Check size={14} /> : <Copy size={14} />}
+                    <span>{recoverySetupModal.copied ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="auth-submit-btn"
+                  style={{ width: '100%' }}
+                  onClick={() => setRecoverySetupModal(null)}
+                >
+                  I saved it — Continue
+                </button>
+              </>
+            ) : (
+              <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="header-btn"
+                  onClick={() => setRecoverySetupModal(null)}
+                  disabled={recoverySetupModal.loading}
+                >
+                  Later
+                </button>
+                <button
+                  type="button"
+                  className="cinema-primary-btn"
+                  disabled={recoverySetupModal.loading}
+                  onClick={async () => {
+                    setRecoverySetupModal((prev) => prev ? { ...prev, loading: true, error: '' } : prev);
+                    try {
+                      const res = await fetchWithTunnel(`${apiBaseUrl}/api/auth/recovery-key`, {
+                        method: 'POST',
+                        headers: { Authorization: `Bearer ${session.token}` }
+                      });
+                      const data = await res.json();
+                      if (res.ok && data.success && data.recoveryKey) {
+                        setRecoverySetupModal((prev) => prev ? { ...prev, key: data.recoveryKey, loading: false } : prev);
+                      } else {
+                        setRecoverySetupModal((prev) => prev ? { ...prev, loading: false, error: data.error || 'Could not generate recovery key.' } : prev);
+                      }
+                    } catch (e) {
+                      setRecoverySetupModal((prev) => prev ? { ...prev, loading: false, error: 'Network error generating recovery key.' } : prev);
+                    }
+                  }}
+                >
+                  {recoverySetupModal.loading ? 'Generating...' : 'Generate Recovery Key'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

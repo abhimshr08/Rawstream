@@ -84,7 +84,7 @@ export default function AuthOverlay({
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        onSuccess(data.username, data.token, !!data.isAdmin);
+        onSuccess(data.username, data.token, !!data.isAdmin, data.hasRecoveryKey);
       } else {
         setError(data.error || 'Login failed');
       }
@@ -273,7 +273,68 @@ export default function AuthOverlay({
           </div>
         )}
 
-        {!isRegister && !isReset ? (
+        {recoveryNotice ? (
+          <div className="auth-form" style={{ textAlign: 'center', gap: '0.85rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'center', color: 'var(--accent-secondary)' }}>
+              <CheckCircle size={28} />
+            </div>
+            <h3 style={{ margin: 0, fontSize: '1.1rem' }}>
+              {recoveryNotice.isReset ? 'Password Updated' : 'Save Your Recovery Key'}
+            </h3>
+            <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--muted)', lineHeight: '1.45' }}>
+              {recoveryNotice.isReset
+                ? 'Your old recovery key has been replaced. Save this new one-time key in case you forget your password later:'
+                : 'Save this one-time recovery key now before continuing. It is the only way to reset your password if you forget it:'}
+            </p>
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.5rem',
+              padding: '0.7rem 0.9rem',
+              borderRadius: '10px',
+              background: 'rgba(99, 102, 241, 0.08)',
+              border: '1px solid rgba(99, 102, 241, 0.28)',
+              fontFamily: 'monospace',
+              fontSize: '0.95rem',
+              fontWeight: 600,
+              letterSpacing: '0.04em'
+            }}>
+              <span>{recoveryNotice.recoveryKey}</span>
+              <button
+                type="button"
+                className="auth-switch-btn"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(recoveryNotice.recoveryKey);
+                    setCopiedKey(true);
+                    setTimeout(() => setCopiedKey(false), 2000);
+                  } catch { /* ignore */ }
+                }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+              >
+                {copiedKey ? <Check size={14} /> : <Copy size={14} />}
+                <span>{copiedKey ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              className="auth-submit-btn"
+              onClick={() => {
+                const notice = recoveryNotice;
+                setRecoveryNotice(null);
+                setCopiedKey(false);
+                if (notice.isReset) {
+                  switchAuthMode('login');
+                } else {
+                  onSuccess(notice.username, notice.token, notice.isAdmin, true);
+                }
+              }}
+            >
+              {recoveryNotice.isReset ? 'I saved it — Back to Sign In' : 'I saved it — Continue'}
+            </button>
+          </div>
+        ) : !isRegister && !isReset ? (
           <form id="login-form" className="auth-form" onSubmit={handleLoginSubmit}>
             <div className="auth-input-group">
               <label htmlFor="login-username">Username</label>
@@ -468,80 +529,17 @@ export default function AuthOverlay({
           </form>
         )}
 
-        {recoveryNotice ? (
-          <div className="auth-form" style={{ textAlign: 'center', gap: '0.85rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'center', color: 'var(--accent-secondary)' }}>
-              <CheckCircle size={28} />
-            </div>
-            <h3 style={{ margin: 0, fontSize: '1.1rem' }}>
-              {recoveryNotice.isReset ? 'Password Updated' : 'Save Your Recovery Key'}
-            </h3>
-            <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--muted)', lineHeight: '1.45' }}>
-              {recoveryNotice.isReset
-                ? 'Your old recovery key has been replaced. Save this new one-time key in case you forget your password later:'
-                : 'Save this one-time recovery key now. It is the only way to reset your password if you forget it:'}
-            </p>
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '0.5rem',
-              padding: '0.7rem 0.9rem',
-              borderRadius: '10px',
-              background: 'rgba(99, 102, 241, 0.08)',
-              border: '1px solid rgba(99, 102, 241, 0.28)',
-              fontFamily: 'monospace',
-              fontSize: '0.95rem',
-              fontWeight: 600,
-              letterSpacing: '0.04em'
-            }}>
-              <span>{recoveryNotice.recoveryKey}</span>
-              <button
-                type="button"
-                className="auth-switch-btn"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(recoveryNotice.recoveryKey);
-                    setCopiedKey(true);
-                    setTimeout(() => setCopiedKey(false), 2000);
-                  } catch { /* ignore */ }
-                }}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-              >
-                {copiedKey ? <Check size={14} /> : <Copy size={14} />}
-                <span>{copiedKey ? 'Copied' : 'Copy'}</span>
-              </button>
-            </div>
-            <button
-              type="button"
-              className="auth-submit-btn"
-              onClick={() => {
-                const notice = recoveryNotice;
-                setRecoveryNotice(null);
-                setCopiedKey(false);
-                if (notice.isReset) {
-                  switchAuthMode('login');
-                } else {
-                  onSuccess(notice.username, notice.token, notice.isAdmin);
-                }
-              }}
+        {!recoveryNotice && (
+          <div className="auth-switch-prompt">
+            <span>{isRegister ? 'Already have an account?' : isReset ? 'Remembered your password?' : "Don't have an account yet?"}</span>
+            <button 
+              type="button" 
+              className="auth-switch-btn" 
+              onClick={() => switchAuthMode(isRegister || isReset ? 'login' : 'register')}
             >
-              {recoveryNotice.isReset ? 'I saved it — Back to Sign In' : 'I saved it — Continue'}
+              {isRegister || isReset ? 'Sign In' : 'Register'}
             </button>
           </div>
-        ) : (
-          <>
-            <div className="auth-switch-prompt">
-              <span>{isRegister ? 'Already have an account?' : isReset ? 'Remembered your password?' : "Don't have an account yet?"}</span>
-              <button 
-                type="button" 
-                className="auth-switch-btn" 
-                onClick={() => switchAuthMode(isRegister || isReset ? 'login' : 'register')}
-              >
-                {isRegister || isReset ? 'Sign In' : 'Register'}
-              </button>
-            </div>
-          </>
         )}
 
       </div>

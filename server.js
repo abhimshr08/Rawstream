@@ -4784,7 +4784,13 @@ app.post('/api/auth/login', async (req, res) => {
     pruneSessionsForUser(user.username, MAX_SESSIONS_PER_USER);
     await saveSessions();
 
-    res.json({ success: true, token, username: user.username, isAdmin: !!user.isAdmin });
+    res.json({
+      success: true,
+      token,
+      username: user.username,
+      isAdmin: !!user.isAdmin,
+      hasRecoveryKey: !!user.isAdmin || !!user.recoveryHash
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -4814,7 +4820,9 @@ app.get('/api/auth/me', (req, res) => {
     res.status(401).json({ error: 'Unauthorized' });
     return;
   }
-  res.json({ username: session.username, isAdmin: !!session.isAdmin });
+  const users = getUsers();
+  const hasRecoveryKey = !!session.isAdmin || !!users?.[session.username]?.recoveryHash;
+  res.json({ username: session.username, isAdmin: !!session.isAdmin, hasRecoveryKey });
 });
 
 app.post('/api/auth/recovery-key', async (req, res) => {

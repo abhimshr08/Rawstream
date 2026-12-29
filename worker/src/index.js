@@ -448,7 +448,13 @@ export default {
           pruneSessionsForUser(sessions, user.username);
           await writeDoc(client, 'sessions.json', sessions);
 
-          return jsonResponse(request, { success: true, token, username: user.username, isAdmin: !!user.isAdmin });
+          return jsonResponse(request, {
+            success: true,
+            token,
+            username: user.username,
+            isAdmin: !!user.isAdmin,
+            hasRecoveryKey: !!user.isAdmin || !!user.recoveryHash
+          });
         });
       }
 
@@ -470,7 +476,16 @@ export default {
         return await withDb(env, async (client) => {
           const auth = await authenticateSession(client, request);
           if (!auth) return jsonResponse(request, { error: 'Unauthorized' }, 401);
-          return jsonResponse(request, { username: auth.session.username, isAdmin: !!auth.session.isAdmin });
+          let hasRecoveryKey = !!auth.session.isAdmin;
+          if (!hasRecoveryKey) {
+            const users = await readDoc(client, 'users.json', {});
+            hasRecoveryKey = !!users?.[auth.session.username]?.recoveryHash;
+          }
+          return jsonResponse(request, {
+            username: auth.session.username,
+            isAdmin: !!auth.session.isAdmin,
+            hasRecoveryKey
+          });
         });
       }
 
