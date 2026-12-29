@@ -80,8 +80,7 @@ async function fetchRuntimeConfig() {
   return { tailscaleUrl: 'https://rawstream-edge.abhimshr08.workers.dev' };
 }
 
-async function resolveBackendUrl() {
-  const hostname = window.location.hostname;
+function readManualBackendOverride() {
   try {
     const params = new URLSearchParams(window.location.search);
     const apiParam = params.get('api');
@@ -96,28 +95,32 @@ async function resolveBackendUrl() {
     }
     const stored = window.localStorage.getItem(BACKEND_OVERRIDE_KEY);
     if (stored) return stored.replace(/\/+$/, '');
-    // Also check the manually-set server address from Settings.
     const serverAddr = window.localStorage.getItem(SERVER_ADDRESS_KEY);
     if (serverAddr) return serverAddr.replace(/\/+$/, '');
   } catch (e) {
     /* localStorage can throw in private mode; fall through to defaults */
   }
+  return '';
+}
+
+async function resolveBackendUrls() {
+  const override = readManualBackendOverride();
+  if (override) {
+    return { apiUrl: override, torrentUrl: override };
+  }
 
   if (isStaticHost()) {
-    // Default to your Tailscale Serve backend so you can just open
-    // https://abhimshr08.github.io/Rawstream/ with no ?api= parameter.
-    // Loaded from runtime-config.json at startup to prevent minifier removal.
+    // Load Layer 1 (Edge Worker: auth/history/logs) and Layer 2 (torrentUrl: direct
+    // Tailscale Funnel / VM stream origin) from runtime-config.json. Direct Layer-2
+    // streaming avoids the Cloudflare Worker double-hop and cellular proxy stalls.
     const config = await fetchRuntimeConfig();
-    return config.edgeUrl || config.tailscaleUrl || 'https://rawstream-edge.abhimshr08.workers.dev';
+    const apiUrl = (config.edgeUrl || config.tailscaleUrl || 'https://rawstream-edge.abhimshr08.workers.dev').replace(/\/+$/, '');
+    const torrentUrl = (config.torrentUrl || apiUrl).replace(/\/+$/, '');
+    return { apiUrl, torrentUrl };
   }
 
-  // Vite dev server (5173) talks to the Express backend on 3000 via /api proxy.
-  if ((hostname === 'localhost' || hostname === '127.0.0.1') && window.location.port !== '3000') {
-    return '';
-  }
-
-  // Same origin (home server, LAN IP, tunnel, Tailscale): use relative /api.
-  return '';
+  // Same origin / Vite dev proxy: use relative /api for both layers.
+  return { apiUrl: '', torrentUrl: '' };
 }
 
 export default function App() {
@@ -130,20 +133,24 @@ export default function App() {
   const sessionRef = useRef(session);
   const [showAuth, setShowAuth] = useState(false);
 
-  // Backend URL Config State (Default dynamic resolution)
+  // Backend URL Config State (Layer 1 Edge + Layer 2 direct Torrent/Stream backend)
   const [backendUrl, setBackendUrl] = useState('');
+  const [torrentBackendUrl, setTorrentBackendUrl] = useState('');
   const [backendUrlResolved, setBackendUrlResolved] = useState(false);
   const backendUrlRef = useRef('');
+  const torrentBackendUrlRef = useRef('');
   const backendUrlResolvedRef = useRef(false);
 
-  // Resolve backend URL asynchronously on mount
+  // Resolve backend URLs asynchronously on mount
   useEffect(() => {
     let mounted = true;
-    resolveBackendUrl().then(url => {
+    resolveBackendUrls().then(({ apiUrl, torrentUrl }) => {
       if (mounted) {
-        backendUrlRef.current = url;
+        backendUrlRef.current = apiUrl;
+        torrentBackendUrlRef.current = torrentUrl;
         backendUrlResolvedRef.current = true;
-        setBackendUrl(url);
+        setBackendUrl(apiUrl);
+        setTorrentBackendUrl(torrentUrl);
         setBackendUrlResolved(true);
       }
     });
@@ -151,6 +158,7 @@ export default function App() {
   }, []);
 
   const apiBaseUrl = backendUrl.trim().replace(/\/$/, '');
+  const streamApiBaseUrl = (torrentBackendUrl || backendUrl).trim().replace(/\/$/, '');
 
   // Server address settings (manual override entered in Settings)
   const [serverAddressInput, setServerAddressInput] = useState(() => {
@@ -241,7 +249,18 @@ export default function App() {
     } catch (e) {
       // localStorage may be unavailable in private mode; still apply in memory.
     }
-    setBackendUrl(trimmed || resolveBackendUrl());
+    if (trimmed) {
+      backendUrlRef.current = trimmed;
+      torrentBackendUrlRef.current = trimmed;
+      setBackendUrl(trimmed);
+      setTorrentBackendUrl(trimmed);
+    } else {
+      const { apiUrl, torrentUrl } = await resolveBackendUrls();
+      backendUrlRef.current = apiUrl;
+      torrentBackendUrlRef.current = torrentUrl;
+      setBackendUrl(apiUrl);
+      setTorrentBackendUrl(torrentUrl);
+    }
     setServerAddressInput(trimmed);
     addToast(trimmed ? 'Server address saved' : 'Server address cleared (using default)', 'success');
     return true;
@@ -273,6 +292,11 @@ export default function App() {
         if (res.ok && contentType && contentType.includes('application/json')) {
           const config = await res.json();
           setStorageMode(config.storage || null);
+          if (!readManualBackendOverride() && config.torrentUrl && /^https?:\/\//i.test(config.torrentUrl)) {
+            const cleanTorrent = config.torrentUrl.trim().replace(/\/+$/, '');
+            torrentBackendUrlRef.current = cleanTorrent;
+            setTorrentBackendUrl(cleanTorrent);
+          }
           setBackendReachable(true);
         } else {
           setBackendReachable(false);
@@ -1079,7 +1103,7 @@ export default function App() {
       let ac = '';
 
       try {
-        const probeRes = await fetchWithTunnel(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(streamUrl)}`);
+        const probeRes = await fetchWithTunnel(`${streamApiBaseUrl}/api/probe?url=${encodeURIComponent(streamUrl)}`);
         if (probeRes.ok) {
           const meta = await probeRes.json();
           logDebug(`[Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
@@ -1175,15 +1199,20 @@ export default function App() {
     return magnetUri;
   };
 
+  const getStreamApiBase = () => (
+    (torrentBackendUrlRef.current || streamApiBaseUrl || backendUrlRef.current || apiBaseUrl || '').trim().replace(/\/$/, '')
+  );
+
   // Build torrent stream URL — direct by default, transcoded only when needed
   const buildTorrentServerStreamUrl = (infoHash, fileIndex = 0, forceTranscode = false, quality = 'original') => {
+    const base = getStreamApiBase();
     const target = `/api/torrent/stream?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${encodeURIComponent(fileIndex)}`;
     if (forceTranscode || (quality && quality !== 'original')) {
       const qualityParam = quality && quality !== 'original' ? `&quality=${encodeURIComponent(quality)}` : '';
-      return `${apiBaseUrl}/api/stream?url=${encodeURIComponent(target)}&transcode=true${qualityParam}`;
+      return `${base}/api/stream?url=${encodeURIComponent(target)}&transcode=true${qualityParam}`;
     }
     // Direct stream — no FFmpeg overhead for native h264/AAC MP4 files
-    return `${apiBaseUrl}${target}`;
+    return `${base}${target}`;
   };
 
   const buildTorrentProbeUrl = (infoHash, fileIndex = 0) => {
@@ -1197,7 +1226,7 @@ export default function App() {
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const base = (backendUrlRef.current || apiBaseUrl || '').trim().replace(/\/$/, '');
+      const base = getStreamApiBase();
       const response = await fetchWithTunnel(`${base}/api/torrent/info?torrentUrl=${encodeURIComponent(magnetUri)}`, {
         signal: controller.signal
       });
@@ -1209,8 +1238,8 @@ export default function App() {
 
       if (!response.ok) {
         const payload = await response.json().catch(() => null);
-        if (response.status === 503 && (payload?.offline || payload?.layer === 'torrent')) {
-          logDebug(`[Torrent] Torrent engine offline (503): ${payload?.error || 'unreachable'}`);
+        if (response.status === 502 || response.status === 503 || payload?.offline || payload?.layer === 'torrent') {
+          logDebug(`[Torrent] Torrent engine offline (${response.status}): ${payload?.error || 'unreachable'}`);
           return { status: 'offline', error: payload?.error || 'Torrent engine unreachable (laptop/VM off)' };
         }
         throw new Error(payload?.error || `Torrent metadata request failed (${response.status})`);
@@ -1234,20 +1263,23 @@ export default function App() {
   const waitForTorrentReady = async (infoHash, maxWaitMs = 120000, onStatus = null, isStale = null, magnetForRetry = null) => {
     const start = Date.now();
     const interval = 2500;
+    let consecutiveUnavailable = 0;
     while (Date.now() - start < maxWaitMs) {
       if (isStale && isStale()) return null;
       try {
-        const base = (backendUrlRef.current || apiBaseUrl || '').trim().replace(/\/$/, '');
+        const base = getStreamApiBase();
         const res = await fetchWithTunnel(`${base}/api/torrent/status?infoHash=${encodeURIComponent(infoHash)}&ensure=1`);
         if (isStale && isStale()) return null;
-        if (res.status === 503) {
+        if (res.status === 502 || res.status === 503) {
           const errPayload = await res.json().catch(() => null);
-          if (errPayload?.offline || errPayload?.layer === 'torrent') {
-            logDebug(`[Torrent] Torrent engine offline during status wait (503): ${errPayload?.error || 'unreachable'}`);
+          consecutiveUnavailable += 1;
+          if (res.status === 503 || errPayload?.offline || errPayload?.layer === 'torrent' || consecutiveUnavailable >= 2) {
+            logDebug(`[Torrent] Torrent engine offline during status wait (${res.status}): ${errPayload?.error || 'unreachable'}`);
             return { status: 'offline', error: errPayload?.error || 'Torrent engine unreachable (laptop/VM off)' };
           }
         }
         if (res.ok) {
+          consecutiveUnavailable = 0;
           const data = await res.json();
           if (onStatus && data) onStatus(data);
           if (data.pieceCount && data.pieceCount > 0) {
@@ -1424,7 +1456,7 @@ export default function App() {
             await new Promise(r => setTimeout(r, 100));
             waitCount++;
           }
-          const base = (backendUrlRef.current || '').trim().replace(/\/$/, '');
+          const base = getStreamApiBase();
           if (isStaticHost() && !base) {
             logDebug('[Torrent Probe] Backend URL not resolved, skipping probe');
             return;
@@ -1475,7 +1507,7 @@ export default function App() {
           waitBase++;
         }
         if (isStale()) return;
-        const resolvedBase = (backendUrlRef.current || apiBaseUrl || '').trim().replace(/\/$/, '');
+        const resolvedBase = getStreamApiBase();
         const noBackend = isOfflineMode || (isStaticHost() && !resolvedBase) || backendReachable === false;
         const infoPromise = noBackend
           ? Promise.resolve(null)
@@ -1608,7 +1640,7 @@ export default function App() {
                     await new Promise(r => setTimeout(r, 100));
                     waitCount++;
                   }
-                  const base = (backendUrlRef.current || '').trim().replace(/\/$/, '');
+                  const base = getStreamApiBase();
                   if (isStaticHost() && !base) return;
                   const res = await fetchWithTunnel(`${base}/api/probe?url=${encodeURIComponent(magnetProbeUrl)}`);
                   if (res.ok) return res.json();
@@ -1717,7 +1749,7 @@ export default function App() {
     // Perform probe asynchronously in the background
     logDebug(`[Torrent File Probe] Initiating background probe for index ${file.index}...`);
     const probeUrl = buildTorrentProbeUrl(info.infoHash, file.index);
-    fetchWithTunnel(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(probeUrl)}`)
+    fetchWithTunnel(`${streamApiBaseUrl}/api/probe?url=${encodeURIComponent(probeUrl)}`)
       .then(res => {
         if (res.ok) return res.json();
         throw new Error(`HTTP ${res.status}`);
@@ -2116,7 +2148,7 @@ export default function App() {
               torrentInfo={activeTorrentInfo}
               torrentStats={torrentStats}
               onPlayingChange={setIsPlayerPlaying}
-              apiBaseUrl={apiBaseUrl}
+              apiBaseUrl={streamApiBaseUrl}
               disableFx={disableFx}
             />
             {currentVideo && historyList.length > 1 && (() => {
@@ -2146,7 +2178,7 @@ export default function App() {
             torrentInfo={activeTorrentInfo}
             onPlayFile={selectTorrentFile}
             currentVideo={currentVideo}
-            apiBaseUrl={apiBaseUrl}
+            apiBaseUrl={streamApiBaseUrl}
           />
 
           {/* 3D Cylindrical "Continue watching" carousel (hidden while a movie is opening or playing) */}
@@ -2157,7 +2189,7 @@ export default function App() {
               isPlayerActive={false}
               reduceMotion={disableFx}
               activeTorrentInfo={activeTorrentInfo}
-              apiBaseUrl={apiBaseUrl}
+              apiBaseUrl={streamApiBaseUrl}
               onSelect={(item) => {
                 const open = () => {
                   handleUrlInputChange(item.originalUrl);
@@ -2288,8 +2320,8 @@ export default function App() {
               </button>
             </div>
             <button
-              onClick={() => void testConnection(serverAddressInput || apiBaseUrl)}
-              disabled={connectionTesting || (!serverAddressInput && !apiBaseUrl)}
+              onClick={() => void testConnection(serverAddressInput || streamApiBaseUrl || apiBaseUrl)}
+              disabled={connectionTesting || (!serverAddressInput && !streamApiBaseUrl && !apiBaseUrl)}
               style={{
                 background: 'transparent',
                 border: '1px solid var(--line)',

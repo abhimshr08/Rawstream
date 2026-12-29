@@ -235,15 +235,17 @@ function scheduleMp4LayoutCheck(torrent, fileOffset, fileLength, fileEndPiece, p
   setTimeout(tick, 100);
 }
 
-const DEFAULT_IDLE_UPLOAD_LIMIT = 2 * 1024 * 1024; // 2 MB/s cap when no torrent is actively downloading
+const DEFAULT_IDLE_UPLOAD_LIMIT = 512 * 1024; // 512 KB/s cap when no torrent is actively downloading
+const DEFAULT_ACTIVE_UPLOAD_LIMIT = 3 * 1024 * 1024; // 3 MB/s cap while downloading so home router NAT/Funnel never starves
 
 function syncUploadThrottle() {
   if (!torrentClient || torrentClient.destroyed || typeof torrentClient.throttleUpload !== 'function') return;
   const hasActiveDownload = [...activeTorrents.values()].some(
     (entry) => entry?.torrent && !entry.torrent.destroyed && !entry.torrent.done && (entry.torrent._activeStreamCount || 0) > 0
   );
-  // Uncap upload while actively downloading a swarm so tit-for-tat piece trading stays fast.
-  torrentClient.throttleUpload(hasActiveDownload ? -1 : DEFAULT_IDLE_UPLOAD_LIMIT);
+  // Cap active upload instead of running uncapped (-1): uncapped swarm uploads saturate
+  // consumer Wi-Fi uplinks/NAT tables and stall Tailscale Funnel + DNS on mobile clients.
+  torrentClient.throttleUpload(hasActiveDownload ? DEFAULT_ACTIVE_UPLOAD_LIMIT : DEFAULT_IDLE_UPLOAD_LIMIT);
 }
 
 async function getTorrentClient() {
@@ -257,8 +259,8 @@ async function getTorrentClient() {
           'dht.aelitis.com:6881'
         ]
       },
-      // Higher peer pool + PEX + adaptive upload for healthy tit-for-tat on scarce swarms.
-      maxConns: 200,
+      // Bounded peer pool + PEX + adaptive upload: avoids router NAT table exhaustion on home Wi-Fi.
+      maxConns: 90,
       utPex: true,
       utp: true,
       seedOutgoingConnections: true,
@@ -426,7 +428,7 @@ const LIVE_TRACKER_SOURCES = [
   'https://cdn.jsdelivr.net/gh/ngosang/trackerslist@master/trackers_best.txt'
 ];
 const LIVE_TRACKER_REFRESH_MS = 6 * 60 * 60 * 1000;
-const MAX_LIVE_TRACKERS = 45;
+const MAX_LIVE_TRACKERS = 24;
 let liveTrackers = [...DEFAULT_TRACKERS];
 let liveTrackersFetchedAt = 0;
 let liveTrackersFetchPromise = null;
@@ -2221,10 +2223,9 @@ function hlsSourceUrl(infoHash, fileIndex) {
   return `http://127.0.0.1:${PORT}/api/torrent/stream?infoHash=${encodeURIComponent(infoHash)}&fileIndex=${encodeURIComponent(fileIndex)}`;
 }
 
-// The `_v4` suffix invalidates segments cached by earlier HLS output format
-// changes so an upgraded server never serves a stale/bad segment.
+// The `_v5` suffix invalidates older zerolatency/unbounded-bitrate segments.
 function hlsVariantKey(vcodec, acodec) {
-  return `${(vcodec || 'auto').toLowerCase()}_${(acodec || 'auto').toLowerCase()}_v4`;
+  return `${(vcodec || 'auto').toLowerCase()}_${(acodec || 'auto').toLowerCase()}_v5`;
 }
 
 // The cache key includes the exact start offset, not just the index. Segment
@@ -2342,10 +2343,11 @@ async function generateHlsSegment({ infoHash, fileIndex, index, start, length, v
       '-map', '0:v:0', '-map', '0:a:0?',
       ...(copyMode
         ? ['-c:v', 'copy', ...hlsAudioArgs(acodec)]
-        : ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
-           '-profile:v', 'high', '-level:v', '4.1', '-crf', '21',
+        : ['-c:v', 'libx264', '-preset', 'veryfast',
+           '-profile:v', 'high', '-level:v', '4.1', '-crf', '23',
+           '-maxrate', '3000k', '-bufsize', '6000k',
            '-pix_fmt', 'yuv420p', '-threads', '0',
-           '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-af', 'aresample=async=1']),
+           '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-af', 'aresample=async=1']),
       '-output_ts_offset', start.toFixed(3),
       '-muxdelay', '0', '-muxpreload', '0',
       '-max_muxing_queue_size', '1024',
