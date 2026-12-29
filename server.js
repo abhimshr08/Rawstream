@@ -229,6 +229,17 @@ function scheduleMp4LayoutCheck(torrent, fileOffset, fileLength, fileEndPiece, p
   setTimeout(tick, 100);
 }
 
+const DEFAULT_IDLE_UPLOAD_LIMIT = 2 * 1024 * 1024; // 2 MB/s cap when no torrent is actively downloading
+
+function syncUploadThrottle() {
+  if (!torrentClient || torrentClient.destroyed || typeof torrentClient.throttleUpload !== 'function') return;
+  const hasActiveDownload = [...activeTorrents.values()].some(
+    (entry) => entry?.torrent && !entry.torrent.destroyed && !entry.torrent.done && (entry.torrent._activeStreamCount || 0) > 0
+  );
+  // Uncap upload while actively downloading a swarm so tit-for-tat piece trading stays fast.
+  torrentClient.throttleUpload(hasActiveDownload ? -1 : DEFAULT_IDLE_UPLOAD_LIMIT);
+}
+
 async function getTorrentClient() {
   if (!torrentClient) {
     torrentClient = new WebTorrent({
@@ -240,13 +251,12 @@ async function getTorrentClient() {
           'dht.aelitis.com:6881'
         ]
       },
-      // Keep router NAT tables healthy on home Wi-Fi: WebTorrent's stock 55-60 cap,
-      // TCP-only peers (utp: false avoids UDP floods), no outbound leecher seeding,
-      // and a modest upload cap to avoid uplink bufferbloat while browsing.
-      maxConns: 80,
+      // Higher peer pool + PEX + adaptive upload for healthy tit-for-tat on scarce swarms.
+      maxConns: 200,
+      utPex: true,
       utp: true,
       seedOutgoingConnections: true,
-      uploadLimit: 512 * 1024,
+      uploadLimit: DEFAULT_IDLE_UPLOAD_LIMIT,
       alwaysChokeSeeders: false,
       tracker: {
         rtcConfig: {
@@ -257,6 +267,7 @@ async function getTorrentClient() {
         }
       }
     });
+    void refreshLiveTrackers().catch(() => {});
     torrentClient.on('error', (err) => {
       console.error('[WebTorrent Client Error]:', err.message);
     });
@@ -370,7 +381,7 @@ const DEFAULT_TRACKERS = [
   'http://tracker.openbittorrent.com:80/announce',
   'http://p4p.arenabg.com:1337/announce',
   'https://tracker.gbitt.info/announce',
-  'https://1337.abcvg.info/announce',
+  'https://137.abcvg.info/announce',
   'https://tracker.lilithraws.org/announce',
   'https://tracker.tamersunion.org/announce',
   // UDP trackers
@@ -386,6 +397,164 @@ const DEFAULT_TRACKERS = [
   'wss://tracker.fastcast.nz'
 ];
 
+const LIVE_TRACKER_SOURCES = [
+  'https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt',
+  'https://cdn.jsdelivr.net/gh/ngosang/trackerslist@master/trackers_best.txt'
+];
+const LIVE_TRACKER_REFRESH_MS = 6 * 60 * 60 * 1000;
+const MAX_LIVE_TRACKERS = 45;
+let liveTrackers = [...DEFAULT_TRACKERS];
+let liveTrackersFetchedAt = 0;
+let liveTrackersFetchPromise = null;
+
+function getEffectiveTrackers() {
+  return liveTrackers;
+}
+
+async function refreshLiveTrackers(force = false) {
+  if (!force && liveTrackersFetchedAt > 0 && (Date.now() - liveTrackersFetchedAt) < LIVE_TRACKER_REFRESH_MS) {
+    return liveTrackers;
+  }
+  if (liveTrackersFetchPromise) return liveTrackersFetchPromise;
+
+  liveTrackersFetchPromise = (async () => {
+    for (const sourceUrl of LIVE_TRACKER_SOURCES) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        const res = await fetch(sourceUrl, { signal: controller.signal });
+        if (!res.ok) continue;
+        const text = await res.text();
+        const merged = [];
+        const seen = new Set();
+        const pushUnique = (rawUrl) => {
+          const clean = String(rawUrl || '').trim();
+          if (!/^(https?|udp|wss?):\/\/[^\s/$.?#].[^\s]*$/i.test(clean)) return;
+          const norm = clean.replace(/\/+$/, '').toLowerCase();
+          if (seen.has(norm)) return;
+          seen.add(norm);
+          merged.push(clean);
+        };
+        for (const base of DEFAULT_TRACKERS) pushUnique(base);
+        for (const line of text.split(/\r?\n/)) {
+          if (merged.length >= MAX_LIVE_TRACKERS) break;
+          pushUnique(line);
+        }
+        if (merged.length > DEFAULT_TRACKERS.length) {
+          liveTrackers = merged;
+          liveTrackersFetchedAt = Date.now();
+          console.log(`[Trackers] Refreshed live tracker pool (${liveTrackers.length} trackers)`);
+          return liveTrackers;
+        }
+      } catch (e) {
+        // Ignore transient network errors and try next mirror
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+    return liveTrackers;
+  })().finally(() => {
+    liveTrackersFetchPromise = null;
+  });
+
+  return liveTrackersFetchPromise;
+}
+
+function reannounceTorrent(torrent, { enrichIfLowPeers = true, reason = '' } = {}) {
+  if (!torrent || torrent.destroyed || !torrent.discovery) return false;
+  try {
+    const discovery = torrent.discovery;
+    const numPeers = Number(torrent.numPeers || (Array.isArray(torrent.wires) ? torrent.wires.length : 0));
+
+    // When peers are scarce on a public torrent, append newly fetched trackers
+    // once and rebuild discovery's Tracker client cleanly.
+    if (enrichIfLowPeers && numPeers <= 2 && !torrent.private && discovery.tracker && !torrent._extraTrackersEnriched) {
+      void refreshLiveTrackers().catch(() => {});
+      const existing = new Set(
+        (Array.isArray(discovery._announce) ? discovery._announce : []).map((u) => String(u).replace(/\/+$/, '').toLowerCase())
+      );
+      const additions = getEffectiveTrackers().filter((u) => !existing.has(String(u).replace(/\/+$/, '').toLowerCase()));
+      if (additions.length > 0 && Array.isArray(discovery._announce) && typeof discovery._createTracker === 'function') {
+        discovery._announce = discovery._announce.concat(additions);
+        if (Array.isArray(torrent.announce)) {
+          torrent.announce = Array.from(new Set(torrent.announce.concat(additions)));
+        }
+        const oldTracker = discovery.tracker;
+        try {
+          oldTracker.stop();
+          oldTracker.removeListener('warning', discovery._onWarning);
+          oldTracker.removeListener('error', discovery._onError);
+          oldTracker.removeListener('peer', discovery._onTrackerPeer);
+          oldTracker.removeListener('update', discovery._onTrackerAnnounce);
+          oldTracker.destroy(() => {});
+        } catch (e) { /* best effort cleanup */ }
+        discovery.tracker = discovery._createTracker();
+        torrent._extraTrackersEnriched = true;
+        console.log(`[TorrentManager] Enriched ${torrent.name || torrent.infoHash} with +${additions.length} live trackers${reason ? ` (${reason})` : ''}`);
+        if (discovery.dht && typeof discovery._dhtAnnounce === 'function') {
+          try { discovery._dhtAnnounce(); } catch (e) {}
+        }
+        return true;
+      }
+      if (liveTrackersFetchedAt > 0) torrent._extraTrackersEnriched = true;
+    }
+
+    if (discovery.tracker && typeof discovery.tracker.update === 'function') {
+      discovery.tracker.update();
+    }
+    if (!torrent.private && discovery.dht && typeof discovery._dhtAnnounce === 'function') {
+      discovery._dhtAnnounce();
+    }
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function evictDeadWires(torrent, { zeroByteIdleMs = 15000, stalledIdleMs = 30000, maxDropPerSweep = 12 } = {}) {
+  if (!torrent || torrent.destroyed || torrent.done || !Array.isArray(torrent.wires) || torrent.wires.length === 0) {
+    return 0;
+  }
+  const now = Date.now();
+  let dropped = 0;
+  for (const wire of torrent.wires.slice(0)) {
+    if (!wire._rsConnectedAt) wire._rsConnectedAt = now;
+    if (wire._rsLastByteAt === undefined) wire._rsLastByteAt = wire._rsConnectedAt;
+    if (wire._rsLastBytes === undefined) wire._rsLastBytes = Number(wire.downloaded || 0);
+
+    const dl = Number(wire.downloaded || 0);
+    if (dl > wire._rsLastBytes) {
+      wire._rsLastBytes = dl;
+      wire._rsLastByteAt = now;
+      continue;
+    }
+
+    const connectedAge = now - wire._rsConnectedAt;
+    if (connectedAge < zeroByteIdleMs) continue;
+
+    const dlSpeed = typeof wire.downloadSpeed === 'function' ? wire.downloadSpeed() : 0;
+    if (!wire.peerChoking && dlSpeed > 4096) continue;
+    // Give freshly unchoked peers with active outgoing requests a brief window to deliver.
+    if (!wire.peerChoking && Array.isArray(wire.requests) && wire.requests.length > 0 && connectedAge < 25000) {
+      continue;
+    }
+
+    const deadZeroBytes = dl === 0 && connectedAge >= zeroByteIdleMs;
+    const stalledPeer = torrent.wires.length > 15 && (now - wire._rsLastByteAt) >= stalledIdleMs && dlSpeed < 1024;
+    if (deadZeroBytes || stalledPeer) {
+      try {
+        wire.destroy();
+        dropped++;
+      } catch (e) { /* ignore */ }
+      if (dropped >= maxDropPerSweep) break;
+    }
+  }
+  if (dropped > 0) {
+    console.log(`[TorrentManager] Evicted ${dropped} dead/stalled wire(s) from ${torrent.name || torrent.infoHash}`);
+  }
+  return dropped;
+}
+
 function ensureMagnetTrackers(magnet) {
   if (!magnet || !magnet.startsWith('magnet:?')) return magnet;
 
@@ -399,7 +568,7 @@ function ensureMagnetTrackers(magnet) {
   }
 
   const addedTrackers = [];
-  for (const tracker of DEFAULT_TRACKERS) {
+  for (const tracker of getEffectiveTrackers()) {
     if (!existingTrackers.has(tracker.toLowerCase())) {
       addedTrackers.push(tracker);
     }
@@ -535,21 +704,11 @@ function focusActiveTorrent(torrent) {
       }
     }
     const now = Date.now();
-    if (!torrent.done && (torrent.downloadSpeed || 0) < 50 * 1024 && now - (torrent._lastFocusAnnounceAt || 0) > 15000) {
+    if (!torrent.done && ((torrent.downloadSpeed || 0) < 128 * 1024 || (Array.isArray(torrent.wires) && torrent.wires.length > 40))) {
+      evictDeadWires(torrent);
+    }
+    if (!torrent.done && ((torrent.downloadSpeed || 0) < 50 * 1024 || (torrent.numPeers || 0) <= 2) && now - (torrent._lastFocusAnnounceAt || 0) > 15000) {
       torrent._lastFocusAnnounceAt = now;
-      if (Array.isArray(torrent.wires) && torrent.wires.length > 25) {
-        let dropped = 0;
-        for (const wire of torrent.wires) {
-          if (!wire._seenAt) wire._seenAt = now;
-          // Only evict peers that are actively choking us AND have sent zero bytes for 30s;
-          // never destroy unchoked seeders that are waiting for a block pipeline.
-          const isStale = Boolean(wire.peerChoking) && (wire.downloaded || 0) === 0;
-          if (isStale && (now - wire._seenAt) > 30000) {
-            try { wire.destroy(); dropped++; } catch (e) {}
-            if (dropped >= 8) break;
-          }
-        }
-      }
       // Re-assert critical priority on up to 3 missing pieces in the active playback range
       // so multi-piece MP4 moov atoms (like 4-6MB opening headers) never starve.
       const reqRange = torrent._lastRequestedRange;
@@ -566,7 +725,7 @@ function focusActiveTorrent(torrent) {
           }
         }
       }
-      try { torrent.announce(DEFAULT_TRACKERS); } catch (e) {}
+      reannounceTorrent(torrent, { enrichIfLowPeers: true, reason: 'focus' });
     }
   } catch (e) { /* ignore */ }
 }
@@ -947,13 +1106,17 @@ async function addTorrent(torrentSource) {
         path: path.join(os.tmpdir(), 'webtorrent'),
         deselect: true,
         strategy: 'sequential',
-        announce: DEFAULT_TRACKERS
+        announce: getEffectiveTrackers()
       });
-      // Explicitly register all default trackers on live instance
-      DEFAULT_TRACKERS.forEach(tr => {
-        try { torrent.addTracker(tr); } catch (e) {}
+      torrent.on('wire', (wire) => {
+        const connectedAt = Date.now();
+        wire._rsConnectedAt = connectedAt;
+        wire._rsLastBytes = Number(wire.downloaded || 0);
+        wire._rsLastByteAt = connectedAt;
       });
-      try { torrent.announce(); } catch (e) {}
+      torrent.once('done', () => {
+        syncUploadThrottle();
+      });
     } catch (err) {
       // "Cannot add duplicate torrent" — the torrent is already loaded under its real infoHash.
       // Find it in client.torrents and return it instead of failing.
@@ -1020,14 +1183,14 @@ async function addTorrent(torrentSource) {
       try {
         if (torrent.torrentFile) writeCachedTorrent(torrent.infoHash, Buffer.from(torrent.torrentFile));
       } catch (e) { /* best effort */ }
-      // Fast re-announce schedule when a freshly loaded/resumed torrent has 0 peers
+      // Fast re-announce schedule when a freshly loaded/resumed torrent has scarce peers
       // (improves cold-resume discovery after idle unload without waiting 10–30s).
       for (const delayMs of [2500, 8000, 25000]) {
         setTimeout(() => {
-          if (torrent.numPeers === 0 && !torrent.destroyed) {
+          if ((torrent.numPeers || 0) <= 2 && !torrent.destroyed && !torrent.done) {
             torrent._lastForcedAnnounceAt = Date.now();
-            console.log(`[TorrentManager] 0 peers after ${delayMs / 1000}s, forcing re-announce for: ${torrent.name}`);
-            try { torrent.announce(DEFAULT_TRACKERS); } catch (e) {}
+            console.log(`[TorrentManager] Scarce peers (${torrent.numPeers || 0}) after ${delayMs / 1000}s, re-announcing for: ${torrent.name}`);
+            reannounceTorrent(torrent, { enrichIfLowPeers: true, reason: `${delayMs / 1000}s` });
           }
         }, delayMs);
       }
@@ -3006,15 +3169,15 @@ app.get('/api/torrent/status', (req, res) => {
   if (!torrent.ready || req.query.ensure === '1') {
     entry.lastAccessed = Date.now();
   }
-  // If an actively requested torrent (ensure=1) currently has 0 peers, nudge trackers
+  // If an actively requested torrent (ensure=1) currently has scarce peers, nudge trackers
   // immediately (rate-limited to once every 10s per torrent).
-  if (req.query.ensure === '1' && torrent.ready && !torrent.destroyed) {
+  if (req.query.ensure === '1' && torrent.ready && !torrent.destroyed && !torrent.done) {
     const currentPeers = Number(torrent.numPeers || (Array.isArray(torrent.wires) ? torrent.wires.length : 0));
     const sinceLast = Date.now() - (torrent._lastForcedAnnounceAt || 0);
-    if (currentPeers === 0 && sinceLast > 10000) {
+    if (currentPeers <= 2 && sinceLast > 10000) {
       torrent._lastForcedAnnounceAt = Date.now();
-      console.log(`[TorrentStatus] ensure=1 with 0 peers — re-announcing: ${torrent.name}`);
-      try { torrent.announce(DEFAULT_TRACKERS); } catch (e) {}
+      console.log(`[TorrentStatus] ensure=1 with ${currentPeers} peer(s) — re-announcing: ${torrent.name}`);
+      reannounceTorrent(torrent, { enrichIfLowPeers: true, reason: 'ensure=1' });
     }
   }
 
@@ -3244,6 +3407,7 @@ app.get('/api/torrent/stream', async (req, res) => {
       torrent._activeStreamCount = (torrent._activeStreamCount || 0) + 1;
       streamCountHeld = true;
       if (typeof torrent.setMaxListeners === 'function') torrent.setMaxListeners(60);
+      syncUploadThrottle();
       focusActiveTorrent(torrent);
       ensureFocusTimer(torrent);
     }
@@ -3255,6 +3419,7 @@ app.get('/api/torrent/stream', async (req, res) => {
         clearInterval(torrent._focusTimer);
         torrent._focusTimer = null;
       }
+      syncUploadThrottle();
     };
     res.once('finish', releaseStreamCount);
     res.once('close', releaseStreamCount);
