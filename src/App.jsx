@@ -1209,6 +1209,10 @@ export default function App() {
 
       if (!response.ok) {
         const payload = await response.json().catch(() => null);
+        if (response.status === 503 && (payload?.offline || payload?.layer === 'torrent')) {
+          logDebug(`[Torrent] Torrent engine offline (503): ${payload?.error || 'unreachable'}`);
+          return { status: 'offline', error: payload?.error || 'Torrent engine unreachable (laptop/VM off)' };
+        }
         throw new Error(payload?.error || `Torrent metadata request failed (${response.status})`);
       }
 
@@ -1236,6 +1240,13 @@ export default function App() {
         const base = (backendUrlRef.current || apiBaseUrl || '').trim().replace(/\/$/, '');
         const res = await fetchWithTunnel(`${base}/api/torrent/status?infoHash=${encodeURIComponent(infoHash)}&ensure=1`);
         if (isStale && isStale()) return null;
+        if (res.status === 503) {
+          const errPayload = await res.json().catch(() => null);
+          if (errPayload?.offline || errPayload?.layer === 'torrent') {
+            logDebug(`[Torrent] Torrent engine offline during status wait (503): ${errPayload?.error || 'unreachable'}`);
+            return { status: 'offline', error: errPayload?.error || 'Torrent engine unreachable (laptop/VM off)' };
+          }
+        }
         if (res.ok) {
           const data = await res.json();
           if (onStatus && data) onStatus(data);
@@ -1491,13 +1502,21 @@ export default function App() {
               magnetUri
             );
             if (isStale()) return;
-            if (resolved && resolved.infoHash === initialInfo.infoHash) {
+            if (resolved && (resolved.infoHash === initialInfo.infoHash || resolved.status === 'offline')) {
               backendInfo = resolved;
             } else {
               backendInfo = null;
             }
           }
           if (isStale()) return;
+
+          if (backendInfo && backendInfo.status === 'offline') {
+            logDebug(`[Torrent] Torrent backend offline: ${backendInfo.error}`);
+            addToast(backendInfo.error || 'Torrent server is unreachable (laptop/VM off).', 'error');
+            setPlayerLoading(false);
+            setPlayerLoaderMessage('');
+            return;
+          }
 
           if (backendInfo && backendInfo.infoHash === initialInfo.infoHash) {
             const mergedInfo = {

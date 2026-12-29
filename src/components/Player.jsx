@@ -1322,6 +1322,18 @@ export default function Player({
       while (!cancelled && Date.now() - startTime < maxWait) {
         try {
           const res = await fetch(`${apiBaseUrl}/api/torrent/status?infoHash=${encodeURIComponent(infoHash)}&ensure=1`);
+          if (res.status === 503) {
+            const errData = await res.json().catch(() => null);
+            if (errData?.offline || errData?.layer === 'torrent') {
+              logDebug(`[Player] Torrent engine offline (503). Stopping readiness poll: ${errData?.error || 'unreachable'}`);
+              if (!cancelled) {
+                setIsBuffering(false);
+                setLoaderMessage(errData?.error || 'Torrent server is unreachable (laptop/VM off).');
+                addToast(errData?.error || 'Torrent server is unreachable (laptop/VM off).', 'error');
+              }
+              return;
+            }
+          }
           if (res.ok) {
             const status = await res.json();
             // As soon as torrent metadata is ready (pieceCount > 0), unblock the
@@ -1348,6 +1360,23 @@ export default function Player({
     pollTorrentReady();
     return () => { cancelled = true; };
   }, [currentVideo?.id, currentVideo?.torrentFileIndex, currentVideo?.service, torrentPlayerMode, apiBaseUrl]);
+
+  const getTorrentTranscodeDecision = (videoEl) => {
+    const nativeContainerOk = !isNonNativeFormat(currentVideo?.title);
+    const knownNativeVideo = vcodec && ['h264', 'vp8', 'vp9', 'av1'].includes(vcodec.toLowerCase());
+    const knownNativeAudio = acodec && ['aac', 'mp3', 'opus', 'vorbis'].includes(acodec.toLowerCase());
+    const confirmedNativeMp4 = Boolean(nativeContainerOk && knownNativeVideo && knownNativeAudio && !needsTranscode);
+    const errMsg = String(videoEl?.error?.message || '');
+    const isReadError = /PIPELINE_ERROR_READ|data source error/i.test(errMsg);
+    const isDecodeError = Number(videoEl?.error?.code) === 3;
+    return {
+      confirmedNativeMp4,
+      errMsg,
+      isReadError,
+      isDecodeError,
+      shouldPromote: isDecodeError || (!confirmedNativeMp4 && !isReadError)
+    };
+  };
 
   // When torrent pieces become available, check for a saved resume position.
   // Without this, checkForResumeProgress() is never reached for magnet-link
@@ -1382,10 +1411,24 @@ export default function Player({
 
     const pollStatus = async () => {
       const state = serverTorrentWatchdogStateRef.current;
-      if (!state || state.infoHash !== currentVideo.id) return;
+      if (!state || state.infoHash !== currentVideo.id || state.offlineStopped) return;
 
       try {
         const res = await fetch(`${apiBaseUrl}/api/torrent/status?infoHash=${encodeURIComponent(currentVideo.id)}`);
+        if (res.status === 503) {
+          const errData = await res.json().catch(() => null);
+          if (errData?.offline || errData?.layer === 'torrent') {
+            state.lastHttpStatus = 503;
+            state.offlineStopped = true;
+            if (!state.offlineToasted) {
+              state.offlineToasted = true;
+              logDebug(`[Watchdog] Torrent backend offline (503): ${errData?.error || 'unreachable'}`);
+              addToast(errData?.error || 'Torrent server is unreachable (laptop/VM off).', 'error');
+            }
+            setIsBuffering(false);
+            return;
+          }
+        }
         if (res.status === 404) {
           state.lastHttpStatus = 404;
           // Only count 404 as failure if we've had a successful poll before.
@@ -1588,13 +1631,20 @@ export default function Player({
             error: video.error?.message || video.error?.code,
             src: video.src
           });
-          // Stop retrying on NotSupportedError — promote to server transcode if on direct torrent
+          // Stop retrying on NotSupportedError — promote only when codec/container genuinely needs server transcode
           if (err.name === 'NotSupportedError') {
-            if (isTorrent && torrentPlayerMode === 'server' && !isTranscodedPlayback(video) && !hlsActiveRef.current && !forceServerTranscode) {
+            const { confirmedNativeMp4, isReadError, shouldPromote } = getTorrentTranscodeDecision(video);
+            if (shouldPromote && isTorrent && torrentPlayerMode === 'server' && !isTranscodedPlayback(video) && !hlsActiveRef.current && !forceServerTranscode) {
               logDebug('[Play Error] NotSupportedError on direct torrent stream — promoting to server transcode.');
               setForceServerTranscode(true);
               setIsBuffering(true);
               setLoaderMessage('Switching to server transcode...');
+              return;
+            }
+            if (isTorrent && torrentPlayerMode === 'server' && (confirmedNativeMp4 || isReadError)) {
+              logDebug(`[Play Error] NotSupportedError on native torrent stream (confirmedNativeMp4=${confirmedNativeMp4}, isReadError=${isReadError}) — skipping transcode fallback.`);
+              setIsBuffering(false);
+              addToast('Torrent stream failed to load yet. Please retry or check server connection.', 'error');
               return;
             }
             logDebug('[Play Error] NotSupportedError — source format not supported by this browser');
@@ -2004,14 +2054,13 @@ export default function Player({
     // - DECODE (3): always promote to server transcode (e.g. Apple VideoToolbox
     //   PIPELINE_ERROR_DECODE -12909 after seeking into an H.264 MP4), otherwise
     //   auto-recovery loops reloading the same crashing frame indefinitely.
-    const nativeContainerOk = !isNonNativeFormat(currentVideo?.title);
-    const knownNativeVideo = vcodec && ['h264', 'vp8', 'vp9', 'av1'].includes(vcodec.toLowerCase());
-    const knownNativeAudio = acodec && ['aac', 'mp3', 'opus', 'vorbis'].includes(acodec.toLowerCase());
-    const confirmedNativeMp4 = nativeContainerOk && knownNativeVideo && knownNativeAudio && !needsTranscode;
-    const errMsg = String(video.error?.message || '');
-    const isReadError = /PIPELINE_ERROR_READ|data source error/i.test(errMsg);
-    const isDecodeError = video.error?.code === 3;
-    const shouldPromoteTranscode = isDecodeError || (!confirmedNativeMp4 && !isReadError);
+    const {
+      confirmedNativeMp4,
+      errMsg,
+      isReadError,
+      isDecodeError,
+      shouldPromote: shouldPromoteTranscode
+    } = getTorrentTranscodeDecision(video);
 
     if (
       isTorrent &&

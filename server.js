@@ -932,47 +932,79 @@ async function addTorrent(torrentSource) {
       } catch (e) { /* best effort */ }
     });
 
+function verifyTorrentPieceFromDisk(torrent, idx) {
+  return new Promise((res) => {
+    if (!torrent || torrent.destroyed || !torrent.bitfield || !torrent._hashes?.[idx] || torrent.bitfield.get(idx)) {
+      return res(false);
+    }
+    torrent._verifyPiece(idx, (err, match) => {
+      if (!err && match && !torrent.destroyed && torrent.bitfield && !torrent.bitfield.get(idx)) {
+        try {
+          torrent._markVerified(idx);
+          return res(true);
+        } catch (e) { /* ignore */ }
+      }
+      res(false);
+    });
+  });
+}
+
+function hasExistingTorrentFilesOnDisk(torrent) {
+  if (!torrent || torrent.destroyed || !torrent.files?.length) return false;
+  return torrent.files.some((f) => {
+    try {
+      const fp = path.join(torrent.path, f.path);
+      return fs.existsSync(fp) && fs.statSync(fp).size > 0;
+    } catch (e) { return false; }
+  });
+}
+
+async function verifyRangePiecesFromDisk(torrent, fromPiece, toPiece, batchSize = 8) {
+  if (!torrent || torrent.destroyed || !torrent.store || !torrent._hashes?.length || !torrent.bitfield) {
+    return 0;
+  }
+  const total = torrent._hashes.length;
+  const start = Math.max(0, Math.floor(fromPiece));
+  const end = Math.min(total - 1, Math.floor(toPiece));
+  if (end < start) return 0;
+
+  let hasUnverified = false;
+  for (let k = start; k <= end; k++) {
+    if (!torrent.bitfield.get(k)) {
+      hasUnverified = true;
+      break;
+    }
+  }
+  if (!hasUnverified || !hasExistingTorrentFilesOnDisk(torrent)) return 0;
+
+  let restored = 0;
+  for (let i = start; i <= end; i += batchSize) {
+    if (torrent.destroyed) return restored;
+    const batch = [];
+    for (let j = i; j <= Math.min(end, i + batchSize - 1); j++) {
+      batch.push(verifyTorrentPieceFromDisk(torrent, j));
+    }
+    const results = await Promise.all(batch);
+    for (const ok of results) if (ok) restored++;
+    if (i + batchSize <= end) {
+      await new Promise((r) => setImmediate(r));
+    }
+  }
+  return restored;
+}
+
 function verifyExistingPiecesFromDisk(torrent) {
   try {
-    if (!torrent || torrent.destroyed || !torrent.store || !torrent._hashes || !torrent.files?.length) return;
-    const hasExistingFile = torrent.files.some((f) => {
-      try {
-        const fp = path.join(torrent.path, f.path);
-        return fs.existsSync(fp) && fs.statSync(fp).size > 0;
-      } catch (e) { return false; }
-    });
-    if (!hasExistingFile) return;
+    if (!torrent || torrent.destroyed || !torrent.store || !torrent._hashes?.length || !torrent.files?.length) return;
+    if (!hasExistingTorrentFilesOnDisk(torrent)) return;
 
     const total = torrent._hashes.length;
-    const checkPiece = (idx) => new Promise((res) => {
-      if (torrent.destroyed || !torrent.bitfield || !torrent._hashes?.[idx] || torrent.bitfield.get(idx)) {
-        return res(false);
-      }
-      torrent._verifyPiece(idx, (err, match) => {
-        if (!err && match && !torrent.destroyed && torrent.bitfield && !torrent.bitfield.get(idx)) {
-          try {
-            torrent._markVerified(idx);
-            return res(true);
-          } catch (e) { /* ignore */ }
-        }
-        res(false);
-      });
-    });
-
     (async () => {
-      let restored = 0;
-      const headEnd = Math.min(total, 12);
-      for (let i = 0; i < headEnd; i++) {
-        if (torrent.destroyed) return;
-        if (await checkPiece(i)) restored++;
-      }
-      for (let i = headEnd; i < total; i += 8) {
-        if (torrent.destroyed) return;
-        const batch = [];
-        for (let j = i; j < Math.min(total, i + 8); j++) batch.push(checkPiece(j));
-        const results = await Promise.all(batch);
-        for (const ok of results) if (ok) restored++;
-        await new Promise((r) => setImmediate(r));
+      // Verify the initial head pieces sequentially so metadata/moov atoms restore quickly.
+      const headEnd = Math.min(total - 1, 19);
+      let restored = await verifyRangePiecesFromDisk(torrent, 0, headEnd, 1);
+      if (headEnd + 1 < total && !torrent.destroyed) {
+        restored += await verifyRangePiecesFromDisk(torrent, headEnd + 1, total - 1, 8);
       }
       if (restored > 0) {
         console.log(`[TorrentManager] Verified ${restored} cached piece(s) from disk for ${torrent.name}`);
@@ -2662,32 +2694,106 @@ app.get('/api/stream', async (req, res) => {
       }
     }
 
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Content-Type', 'video/mp4');
-    res.setHeader('Cache-Control', 'no-cache');
-
-    if (rangeHeader && (startByte > 0 || (endByte !== null && endByte >= startByte))) {
-      const effectiveTotal = active.finished ? active.bytesWritten : '*';
-      const end = endByte !== null
-        ? endByte
-        : (active.finished && active.bytesWritten > startByte ? active.bytesWritten - 1 : startByte + 32 * 1024 * 1024 - 1);
-      res.status(206);
-      res.setHeader('Content-Range', `bytes ${startByte}-${end}/${effectiveTotal}`);
-    } else {
-      res.status(200);
-    }
-    try { res.flushHeaders(); } catch (e) {}
-
-    console.log(`[TranscodeCache] Serving cacheKey: ${cacheKey}, range: ${rangeHeader || 'full'}`);
-
     const reader = new GrowingFileReader(cachePath, startByte, endByte, active);
-    reader.on('error', (err) => {
-      console.error(`[TranscodeCache] Stream reader error for ${cacheKey}:`, err.message);
-      if (!res.headersSent) {
-        res.status(500).end();
+    let responseStarted = false;
+    let firstByteTimer = null;
+
+    const clearFirstByteTimer = () => {
+      if (firstByteTimer) {
+        clearTimeout(firstByteTimer);
+        firstByteTimer = null;
+      }
+    };
+
+    const onClientClose = () => {
+      responseStarted = true;
+      clearFirstByteTimer();
+      try { reader.destroy(); } catch (e) {}
+    };
+
+    const abortBeforeHeaders = (statusCode, payload) => {
+      if (responseStarted || res.headersSent || res.writableEnded) return;
+      responseStarted = true;
+      clearFirstByteTimer();
+      res.removeListener('close', onClientClose);
+      try { reader.destroy(); } catch (e) {}
+      if (statusCode === 503) {
+        res.setHeader('Retry-After', '3');
+      }
+      res.status(statusCode).json(payload);
+    };
+
+    res.once('close', onClientClose);
+
+    // Hold 200/206 headers until the first byte arrives so stalls/empty exits
+    // return 503 Retry-After instead of an empty 200 video/mp4 or Cloudflare 524.
+    firstByteTimer = setTimeout(() => {
+      console.warn(`[TranscodeCache] First-byte timeout (25s) for ${cacheKey}, range: ${rangeHeader || 'full'}`);
+      abortBeforeHeaders(503, { error: 'Transcode stream warming up, please retry', retryAfter: 3 });
+    }, 25000);
+
+    reader.once('data', (firstChunk) => {
+      if (responseStarted) return;
+      responseStarted = true;
+      clearFirstByteTimer();
+
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Cache-Control', 'no-cache');
+
+      if (rangeHeader && (startByte > 0 || (endByte !== null && endByte >= startByte))) {
+        const effectiveTotal = active.finished ? active.bytesWritten : '*';
+        const end = endByte !== null
+          ? endByte
+          : (active.finished && active.bytesWritten > startByte ? active.bytesWritten - 1 : startByte + 32 * 1024 * 1024 - 1);
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${startByte}-${end}/${effectiveTotal}`);
+      } else {
+        res.status(200);
+      }
+
+      console.log(`[TranscodeCache] Serving cacheKey: ${cacheKey}, range: ${rangeHeader || 'full'}`);
+
+      reader.pause();
+      if (res.destroyed || res.writableEnded) {
+        try { reader.destroy(); } catch (e) {}
+        return;
+      }
+      const drained = res.write(firstChunk);
+      const startPipe = () => {
+        if (!res.destroyed && !res.writableEnded && !reader.destroyed) {
+          reader.pipe(res);
+        }
+      };
+      if (drained) {
+        startPipe();
+      } else {
+        res.once('drain', startPipe);
       }
     });
-    reader.pipe(res);
+
+    reader.once('end', () => {
+      if (responseStarted || res.headersSent || res.writableEnded) return;
+      if (active.finished && active.bytesWritten > 0 && startByte >= active.bytesWritten) {
+        responseStarted = true;
+        clearFirstByteTimer();
+        res.removeListener('close', onClientClose);
+        try { reader.destroy(); } catch (e) {}
+        res.setHeader('Content-Range', `bytes */${active.bytesWritten}`);
+        res.status(416).end();
+        return;
+      }
+      abortBeforeHeaders(503, { error: 'Transcode stream produced no bytes, please retry', retryAfter: 3 });
+    });
+
+    reader.on('error', (err) => {
+      console.error(`[TranscodeCache] Stream reader error for ${cacheKey}:`, err.message);
+      if (!responseStarted) {
+        abortBeforeHeaders(500, { error: err.message || 'Transcode stream read error' });
+      } else if (!res.writableEnded) {
+        try { res.end(); } catch (e) {}
+      }
+    });
 
     req.on('close', () => {
       if (!active.destroyed) {
@@ -3288,6 +3394,17 @@ app.get('/api/torrent/stream', async (req, res) => {
     const servedEndPiece = Math.max(startPiece, Math.min(lastPiece, Math.floor(absServedEnd / pieceLength)));
     if (!isProbe) {
       torrent._lastRequestedRange = { startPiece, servedEndPiece };
+    }
+
+    // Verify requested pieces already on disk before FileIterator asks slow peers.
+    const preVerifyEnd = Math.min(servedEndPiece, startPiece + 4);
+    const preVerified = await verifyRangePiecesFromDisk(torrent, startPiece, preVerifyEnd, 5);
+    if (preVerified > 0) {
+      console.log(`[TorrentStream] Pre-verified ${preVerified} cached piece(s) from disk for range [${startPiece}..${preVerifyEnd}]`);
+    }
+    if (torrent.destroyed) {
+      res.setHeader('Retry-After', '3');
+      return res.status(503).json({ error: 'Torrent reloaded, please retry', retryAfter: 3 });
     }
 
     if (rangeHeader) {
