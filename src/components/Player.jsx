@@ -2149,7 +2149,13 @@ export default function Player({
             const v = videoRef.current;
             if (v && currentVideo) {
               logDebug(`[Playback] Retrying play (attempt ${initialRetryCountRef.current})...`);
-              // Don't call load() - just retry play(). The buffer may have filled during wait.
+              if (v.error || v.networkState === HTMLMediaElement.NETWORK_NO_SOURCE || v.readyState === 0) {
+                const retrySrc = v.currentSrc || v.src || effectiveStreamUrl;
+                if (retrySrc) {
+                  v.src = retrySrc;
+                  v.load();
+                }
+              }
               v.play().catch((err) => {
                 logDebug(`[Playback] Retry play blocked: ${err.message}`);
               });
