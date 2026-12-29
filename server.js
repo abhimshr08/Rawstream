@@ -2005,8 +2005,46 @@ app.get('/api/resolve', async (req, res) => {
 // avoid repeating an expensive ffprobe every time the player reloads.
 const probeCache = new Map(); // key -> { value, expires }
 const inflightProbes = new Map(); // key -> Promise<result> (dedupe concurrent probes)
-const PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
+const PROBE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (Webtor-style persistent probe cache)
 const PROBE_FALLBACK_TTL_MS = 30 * 1000; // 30s for fallback results (duration=0)
+const PROBE_CACHE_FILE = path.join(os.tmpdir(), 'rawstream-probe-cache.json');
+let probeCacheSaveTimer = null;
+
+function loadProbeCacheFromDisk() {
+  try {
+    if (!fs.existsSync(PROBE_CACHE_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(PROBE_CACHE_FILE, 'utf8'));
+    const now = Date.now();
+    let loaded = 0;
+    for (const [k, entry] of Object.entries(raw || {})) {
+      if (entry && entry.expires > now && entry.value) {
+        probeCache.set(k, entry);
+        loaded += 1;
+      }
+    }
+    if (loaded > 0) console.log(`[Probe] Restored ${loaded} cached probe entries from disk`);
+  } catch (e) {
+    console.warn('[Probe] Failed to load disk probe cache:', e.message);
+  }
+}
+loadProbeCacheFromDisk();
+
+function scheduleSaveProbeCache() {
+  if (probeCacheSaveTimer) return;
+  probeCacheSaveTimer = setTimeout(() => {
+    probeCacheSaveTimer = null;
+    try {
+      const now = Date.now();
+      const out = {};
+      for (const [k, entry] of probeCache.entries()) {
+        if (entry && entry.expires > now && entry.value?.value?.duration > 0) {
+          out[k] = entry;
+        }
+      }
+      fs.writeFileSync(PROBE_CACHE_FILE, JSON.stringify(out));
+    } catch (e) { /* ignore */ }
+  }, 1000);
+}
 
 function getProbeCache(key) {
   const hit = probeCache.get(key);
@@ -2024,6 +2062,34 @@ function setProbeCache(key, value, ttl = PROBE_CACHE_TTL_MS) {
     if (oldest !== undefined) probeCache.delete(oldest);
   }
   probeCache.set(key, { value, expires: Date.now() + ttl });
+  if (ttl >= PROBE_CACHE_TTL_MS) scheduleSaveProbeCache();
+}
+
+function runFfprobeWithCap(args, timeout) {
+  // On Linux (e.g. Oracle VM), cap ffprobe virtual memory at 768 MiB like Webtor's
+  // content-prober so malformed headers cannot OOM the server.
+  if (process.platform === 'linux') {
+    return execFilePromise('/bin/sh', ['-c', 'ulimit -v 786432; exec "$0" "$@"', FFPROBE, ...args], { timeout });
+  }
+  return execFilePromise(FFPROBE, args, { timeout });
+}
+
+function applyClientCodecSupport(baseResult, query = {}) {
+  if (!baseResult) return baseResult;
+  const vcodec = String(baseResult.videoCodec || '').toLowerCase();
+  if (vcodec !== 'hevc') return baseResult;
+  const clientSupportsHevc =
+    (!baseResult.is10Bit && query.hevc8 === '1') ||
+    (!!baseResult.is10Bit && query.hevc10 === '1');
+  if (clientSupportsHevc && baseResult.containerSupported && baseResult.audioSupported && !baseResult.brokenMp4Index) {
+    return {
+      ...baseResult,
+      videoSupported: true,
+      needsTranscode: false,
+      hevcPassthrough: true
+    };
+  }
+  return baseResult;
 }
 
 app.get('/api/probe', async (req, res) => {
@@ -2061,8 +2127,8 @@ app.get('/api/probe', async (req, res) => {
   const cachedProbe = getProbeCache(probeCacheKey);
   if (cachedProbe) {
     console.log(`[Probe] Cache hit: ${probeCacheKey}`);
-    // Return the actual probe result (cachedProbe.value), not the wrapper
-    res.json({ ...cachedProbe.value, cached: true });
+    // Return the actual probe result (cachedProbe.value), adapted for client HEVC support
+    res.json({ ...applyClientCodecSupport(cachedProbe.value, req.query), cached: true });
     return;
   }
 
@@ -2094,7 +2160,7 @@ app.get('/api/probe', async (req, res) => {
       let probeStderr = '';
       if (isTorrentProbe) {
         try {
-          const fastRes = await execFilePromise(FFPROBE, [...baseArgs, '-seekable', '0', ...tailArgs], { timeout: 30000 });
+          const fastRes = await runFfprobeWithCap([...baseArgs, '-seekable', '0', ...tailArgs], 30000);
           const fastMeta = JSON.parse(fastRes.stdout || '{}');
           if (Array.isArray(fastMeta.streams) && fastMeta.streams.length > 0) {
             stdout = fastRes.stdout;
@@ -2106,7 +2172,7 @@ app.get('/api/probe', async (req, res) => {
       }
       if (!stdout) {
         const probeTimeout = isTorrentProbe ? 90000 : 20000;
-        const fullRes = await execFilePromise(FFPROBE, [...baseArgs, ...tailArgs], { timeout: probeTimeout });
+        const fullRes = await runFfprobeWithCap([...baseArgs, ...tailArgs], probeTimeout);
         stdout = fullRes.stdout;
         probeStderr = fullRes.stderr || '';
       }
@@ -2172,7 +2238,7 @@ app.get('/api/probe', async (req, res) => {
 
   try {
     const result = await probePromise;
-    res.json(result);
+    res.json(applyClientCodecSupport(result, req.query));
   } catch (err) {
     console.error('[Probe] Error probing URL:', err.message);
 

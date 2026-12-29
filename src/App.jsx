@@ -19,6 +19,7 @@ import DebugPanel from './components/DebugPanel';
 import TorrentStats from './components/TorrentStats';
 import TorrentFilesExplorer from './components/TorrentFilesExplorer';
 import { useGoogleAuth } from './hooks/useGoogleAuth';
+import { appendHevcQuery } from './utils/mediaCapabilities';
 import {
   mockGetHistory,
   mockAddHistory,
@@ -1240,7 +1241,7 @@ export default function App() {
       let ac = '';
 
       try {
-        const probeRes = await fetchWithTunnel(`${streamApiBaseUrl}/api/probe?url=${encodeURIComponent(streamUrl)}`);
+        const probeRes = await fetchWithTunnel(appendHevcQuery(`${streamApiBaseUrl}/api/probe?url=${encodeURIComponent(streamUrl)}`));
         if (probeRes.ok) {
           const meta = await probeRes.json();
           logDebug(`[Probe] Result: duration=${meta.duration}s, needsTranscode=${meta.needsTranscode}, vcodec=${meta.videoCodec}, acodec=${meta.audioCodec}`);
@@ -1598,7 +1599,7 @@ export default function App() {
             logDebug('[Torrent Probe] Backend URL not resolved, skipping probe');
             return;
           }
-          const res = await fetchWithTunnel(`${base}/api/probe?url=${encodeURIComponent(probeUrl)}`);
+          const res = await fetchWithTunnel(appendHevcQuery(`${base}/api/probe?url=${encodeURIComponent(probeUrl)}`));
           if (res.ok) return res.json();
           throw new Error(`HTTP ${res.status}`);
         };
@@ -1780,7 +1781,7 @@ export default function App() {
                   }
                   const base = getStreamApiBase();
                   if (isStaticHost() && !base) return;
-                  const res = await fetchWithTunnel(`${base}/api/probe?url=${encodeURIComponent(magnetProbeUrl)}`);
+                  const res = await fetchWithTunnel(appendHevcQuery(`${base}/api/probe?url=${encodeURIComponent(magnetProbeUrl)}`));
                   if (res.ok) return res.json();
                   throw new Error(`HTTP ${res.status}`);
                 };
@@ -1888,7 +1889,7 @@ export default function App() {
     // Perform probe asynchronously in the background
     logDebug(`[Torrent File Probe] Initiating background probe for index ${file.index}...`);
     const probeUrl = buildTorrentProbeUrl(info.infoHash, file.index);
-    fetchWithTunnel(`${streamApiBaseUrl}/api/probe?url=${encodeURIComponent(probeUrl)}`)
+    fetchWithTunnel(appendHevcQuery(`${streamApiBaseUrl}/api/probe?url=${encodeURIComponent(probeUrl)}`))
       .then(res => {
         if (res.ok) return res.json();
         throw new Error(`HTTP ${res.status}`);

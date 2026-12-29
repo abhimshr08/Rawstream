@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Play, AlertTriangle, FileVideo, Check, Share2 } from 'lucide-react';
 import Controls from './Controls';
 import { getHlsMode, setHlsMode, buildHlsPlaylistUrl } from '../hlsSource';
+import { appendHevcQuery } from '../utils/mediaCapabilities';
 import FilmLeaderLoader from './FilmLeaderLoader';
 
 const convertSrtToVtt = (srtText) => {
@@ -1587,7 +1588,7 @@ export default function Player({
 
     logDebug(`[Player] Runtime probing stream duration: ${targetUrl}`);
     try {
-      const probeRes = await fetch(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(targetUrl)}`);
+      const probeRes = await fetch(appendHevcQuery(`${apiBaseUrl}/api/probe?url=${encodeURIComponent(targetUrl)}`));
       if (probeRes.ok) {
         const meta = await probeRes.json();
         if (meta.duration && meta.duration > 0) {
