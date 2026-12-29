@@ -34,6 +34,26 @@ import {
   grantAdultConsent
 } from './utils/contentGate';
 
+function normalizeRawInfoHash(rawHash) {
+  if (!rawHash || typeof rawHash !== 'string') return '';
+  const trimmed = rawHash.trim();
+  if (/^[a-fA-F0-9]{40}$/.test(trimmed)) return trimmed.toLowerCase();
+  if (/^[a-zA-Z2-7]{32}$/.test(trimmed)) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = '';
+    for (const ch of trimmed.toUpperCase()) {
+      const val = alphabet.indexOf(ch);
+      if (val !== -1) bits += val.toString(2).padStart(5, '0');
+    }
+    let hex = '';
+    for (let i = 0; i + 4 <= bits.length; i += 4) {
+      hex += parseInt(bits.substring(i, i + 4), 2).toString(16);
+    }
+    if (/^[a-f0-9]{40}$/.test(hex)) return hex;
+  }
+  return '';
+}
+
 const isTvBrowser = typeof navigator !== 'undefined' && (
   /SmartTV|Tizen|WebOS|LG\sBrowser|LG\sTV|JioSphere|Jio\sSphere|JioPages|Jio\sPages|SamsungTV|SonyTV|AppleTV|Panasonic|Philips|Viera|Roku|Opera\sTV|NetCast|DuneHD|Vizio/i.test(navigator.userAgent)
 );
@@ -43,9 +63,9 @@ function isStaticHost() {
   if (typeof window === 'undefined') return false;
   const h = window.location.hostname;
   return h.endsWith('.github.io') ||
-         h.endsWith('.netlify.app') ||
-         h.endsWith('.vercel.app') ||
-         h.endsWith('.pages.dev');
+    h.endsWith('.netlify.app') ||
+    h.endsWith('.vercel.app') ||
+    h.endsWith('.pages.dev');
 }
 
 // Backend URL resolution.
@@ -403,7 +423,7 @@ export default function App() {
   useEffect(() => {
     if (!currentVideo || isOfflineMode || !apiBaseUrl) return;
     const keepAlive = () => {
-      fetchWithTunnel(`${apiBaseUrl}/api/config`, { method: 'GET' }).catch(() => {/* silent */});
+      fetchWithTunnel(`${apiBaseUrl}/api/config`, { method: 'GET' }).catch(() => {/* silent */ });
     };
     const id = setInterval(keepAlive, 30000); // 30 seconds
     return () => clearInterval(id);
@@ -512,7 +532,7 @@ export default function App() {
     try {
       const key = `rawstream_local_history_${username || 'guest'}`;
       localStorage.setItem(key, JSON.stringify(list || []));
-    } catch (e) {}
+    } catch (e) { }
   };
 
   const mergeHistories = (primary, fallback) => {
@@ -731,6 +751,32 @@ export default function App() {
     }
   }, [session.username, session.token, apiBaseUrl, backendUrlResolved]);
 
+  // Support short share links (?play=<infoHash_or_url>) — auto-play once authenticated & backend is ready.
+  const pendingPlayRef = useRef((() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const playVal = (params.get('play') || '').trim();
+      if (playVal) {
+        params.delete('play');
+        const nextQs = params.toString();
+        const cleanUrl = `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}${window.location.hash || ''}`;
+        window.history.replaceState({}, '', cleanUrl);
+        return playVal;
+      }
+    } catch (e) { /* ignore */ }
+    return '';
+  })());
+
+  useEffect(() => {
+    if (!backendUrlResolved || !pendingPlayRef.current) return;
+    if (!session.token && !isOfflineMode) return;
+    const target = pendingPlayRef.current;
+    pendingPlayRef.current = '';
+    handleUrlInputChange(target);
+    loadVideoFromUrl(target);
+  }, [backendUrlResolved, session.token, isOfflineMode]);
+
   useEffect(() => {
     const uname = session.username || 'guest';
     if (historyList && historyList.length > 0) {
@@ -818,7 +864,7 @@ export default function App() {
       const uname = session.username || 'guest';
       try {
         localStorage.removeItem(`rawstream_local_history_${uname}`);
-      } catch (e) {}
+      } catch (e) { }
 
       const targetSession = session;
       if (!targetSession?.token) {
@@ -939,7 +985,7 @@ export default function App() {
     if (trimmed.startsWith('/') || /^[a-zA-Z]:\\/.test(trimmed)) {
       return 'local';
     }
-    if (lowerUrl.startsWith('magnet:') || lowerUrl.endsWith('.torrent') || /^[a-f0-9]{40}$/.test(lowerUrl)) {
+    if (lowerUrl.startsWith('magnet:') || lowerUrl.endsWith('.torrent') || Boolean(normalizeRawInfoHash(trimmed))) {
       return 'torrent';
     }
     if (lowerUrl.includes('drive.google.com') || lowerUrl.includes('docs.google.com')) {
@@ -1207,7 +1253,7 @@ export default function App() {
       try {
         const decoded = decodeURIComponent(match.slice(3)).toLowerCase();
         existingTrackers.add(decoded);
-      } catch (e) {}
+      } catch (e) { }
     }
 
     const addedTrackers = [];
@@ -1364,11 +1410,11 @@ export default function App() {
         // Parse magnet URI client-side
         info = parseMagnetUri(torrentSource);
         magnetUri = augmentMagnetWithTrackers(torrentSource);
-      } else if (typeof torrentSource === 'string' && /^[a-fA-F0-9]{40}$/.test(torrentSource.trim())) {
-        // Raw infohash
+      } else if (typeof torrentSource === 'string' && normalizeRawInfoHash(torrentSource)) {
+        // Raw infohash (40-char hex or 32-char Base32)
         info = {
           name: 'Torrent Stream',
-          infoHash: torrentSource.trim().toLowerCase(),
+          infoHash: normalizeRawInfoHash(torrentSource),
           files: []
         };
         magnetUri = augmentMagnetWithTrackers(`magnet:?xt=urn:btih:${info.infoHash}&dn=${encodeURIComponent(info.name)}`);
@@ -2071,169 +2117,169 @@ export default function App() {
       {!session.token && !isOfflineMode ? (
         <LandingPage onSignIn={() => setShowAuth(true)} reduceMotion={disableFx} />
       ) : (
-      <div className={`main-layout ${showHistory ? '' : 'sidebar-collapsed'}`}>
-        <main className="player-panel">
-          {/* Show Add a title inline only when user has no history yet and nothing is loading, or inside the + Add link modal */}
-          {(showAddModal || (!currentVideo && !playerLoading && historyList.length === 0) || dragOver) && (
-            <div
-              className={showAddModal ? 'add-modal-backdrop' : 'add-inline-wrap'}
-              onClick={(e) => {
-                if (showAddModal && e.target === e.currentTarget) setShowAddModal(false);
-              }}
-            >
-              <section className={`input-card ticket-window glass-panel ${dragOver ? 'drag-over' : ''} ${showAddModal ? 'is-modal-card' : ''}`}>
-                <div className="add-card-header-row">
-                  <h2>Add a title</h2>
-                  {showAddModal && (
-                    <button
-                      type="button"
-                      className="close-dialog-btn"
-                      aria-label="Close Add a title"
-                      onClick={() => setShowAddModal(false)}
-                    >
-                      <X size={18} />
-                    </button>
-                  )}
-                </div>
-                <p className="subtitle">Paste a magnet, Drive or OneDrive link, or drop a .torrent file.</p>
-
-                <form
-                  onSubmit={(e) => {
-                    handleFormSubmit(e);
-                    setShowAddModal(false);
-                  }}
-                  className="media-parser-form-container"
-                >
-                  <div className="url-box-wrapper ticket-stub-box">
-                    <input
-                      id="url-input"
-                      type="text"
-                      value={streamUrlInput}
-                      onChange={(e) => handleUrlInputChange(e.target.value)}
-                      placeholder="Paste a magnet, Drive or OneDrive link, or drop a .torrent file"
-                      required
-                      autoFocus={showAddModal}
-                      autoComplete="off"
-                      aria-label="Video or Torrent Link"
-                    />
-                    <button type="button" className="clip-paste-action ticket-stub-btn" title="Paste from clipboard" onClick={pasteFromClipboard}>
-                      <Clipboard size={14} />
-                      <span className="btn-text">Paste</span>
-                    </button>
+        <div className={`main-layout ${showHistory ? '' : 'sidebar-collapsed'}`}>
+          <main className="player-panel">
+            {/* Show Add a title inline only when user has no history yet and nothing is loading, or inside the + Add link modal */}
+            {(showAddModal || (!currentVideo && !playerLoading && historyList.length === 0) || dragOver) && (
+              <div
+                className={showAddModal ? 'add-modal-backdrop' : 'add-inline-wrap'}
+                onClick={(e) => {
+                  if (showAddModal && e.target === e.currentTarget) setShowAddModal(false);
+                }}
+              >
+                <section className={`input-card ticket-window glass-panel ${dragOver ? 'drag-over' : ''} ${showAddModal ? 'is-modal-card' : ''}`}>
+                  <div className="add-card-header-row">
+                    <h2>Add a title</h2>
+                    {showAddModal && (
+                      <button
+                        type="button"
+                        className="close-dialog-btn"
+                        aria-label="Close Add a title"
+                        onClick={() => setShowAddModal(false)}
+                      >
+                        <X size={18} />
+                      </button>
+                    )}
                   </div>
-                  <div className="controls-box-row">
-                    <button id="stream-btn" type="submit" className="load-media-action cinema-primary-btn">
-                      <Play size={16} fill="currentColor" />
-                      Play
-                    </button>
-                    <button type="button" className="reset-fields-action" onClick={clearInput}>Clear</button>
-                  </div>
-                </form>
+                  <p className="subtitle">Paste a magnet, Drive or OneDrive link, or drop a .torrent file.</p>
 
-                <div className="form-metadata-row">
-                  {detectedService !== 'unknown' && (
-                    <div className="detection-badge">
-                      <span className="badge-dot"></span>
-                      <span>{
-                        detectedService === 'google' ? 'Google Drive' :
-                          detectedService === 'onedrive' ? 'OneDrive' :
-                            detectedService === 'torrent' ? 'BitTorrent magnet' : detectedService === 'direct' ? 'Direct video' : 'Local file'
-                      }</span>
+                  <form
+                    onSubmit={(e) => {
+                      handleFormSubmit(e);
+                      setShowAddModal(false);
+                    }}
+                    className="media-parser-form-container"
+                  >
+                    <div className="url-box-wrapper ticket-stub-box">
+                      <input
+                        id="url-input"
+                        type="text"
+                        value={streamUrlInput}
+                        onChange={(e) => handleUrlInputChange(e.target.value)}
+                        placeholder="Paste a magnet, Drive or OneDrive link, or drop a .torrent file"
+                        required
+                        autoFocus={showAddModal}
+                        autoComplete="off"
+                        aria-label="Video or Torrent Link"
+                      />
+                      <button type="button" className="clip-paste-action ticket-stub-btn" title="Paste from clipboard" onClick={pasteFromClipboard}>
+                        <Clipboard size={14} />
+                        <span className="btn-text">Paste</span>
+                      </button>
                     </div>
-                  )}
-                  <div className="drag-drop-hint">
-                    <span>Drop a <strong>.torrent</strong> or <strong>video file</strong> anywhere</span>
+                    <div className="controls-box-row">
+                      <button id="stream-btn" type="submit" className="load-media-action cinema-primary-btn">
+                        <Play size={16} fill="currentColor" />
+                        Play
+                      </button>
+                      <button type="button" className="reset-fields-action" onClick={clearInput}>Clear</button>
+                    </div>
+                  </form>
+
+                  <div className="form-metadata-row">
+                    {detectedService !== 'unknown' && (
+                      <div className="detection-badge">
+                        <span className="badge-dot"></span>
+                        <span>{
+                          detectedService === 'google' ? 'Google Drive' :
+                            detectedService === 'onedrive' ? 'OneDrive' :
+                              detectedService === 'torrent' ? 'BitTorrent magnet' : detectedService === 'direct' ? 'Direct video' : 'Local file'
+                        }</span>
+                      </div>
+                    )}
+                    <div className="drag-drop-hint">
+                      <span>Drop a <strong>.torrent</strong> or <strong>video file</strong> anywhere</span>
+                    </div>
                   </div>
-                </div>
-              </section>
+                </section>
+              </div>
+            )}
+
+            {/* Streaming flow pipeline above the movie player */}
+            <TorrentStats stats={torrentStats} duration={mediaDuration} isPlaying={isPlayerPlaying} />
+
+            {/* Core Player container + Next Movie button */}
+            <div className="player-stage-row">
+              <Player
+                currentVideo={currentVideo}
+                session={session}
+                mediaDuration={mediaDuration}
+                setMediaDuration={setMediaDuration}
+                needsTranscode={needsTranscode}
+                vcodec={vcodec}
+                acodec={acodec}
+                selectedQuality={selectedQuality}
+                setSelectedQuality={setSelectedQuality}
+                historyList={historyList}
+                authenticatedFetch={authenticatedFetch}
+                addToast={addToast}
+                logDebug={logDebug}
+                playerLoading={playerLoading}
+                playerLoaderMessage={playerLoaderMessage}
+                onRecoverTorrent={loadTorrent}
+                googleAuth={googleAuth}
+                onSyncProgress={updateHistoryProgress}
+                onTorrentStats={handleTorrentStats}
+                torrentInfo={activeTorrentInfo}
+                torrentStats={torrentStats}
+                onPlayingChange={setIsPlayerPlaying}
+                apiBaseUrl={streamApiBaseUrl}
+                disableFx={disableFx}
+              />
+              {currentVideo && historyList.length > 1 && (() => {
+                const curIdx = historyList.findIndex((it) => it.id === currentVideo.id || it.originalUrl === currentVideo.originalUrl);
+                const nextItem = historyList[(curIdx >= 0 ? curIdx + 1 : 0) % historyList.length];
+                if (!nextItem) return null;
+                const nextTitle = cleanMovieTitle(nextItem.title);
+                return (
+                  <button
+                    type="button"
+                    className="player-next-btn"
+                    title={`Next: ${nextTitle}`}
+                    aria-label={`Play next movie: ${nextTitle}`}
+                    onClick={() => {
+                      handleUrlInputChange(nextItem.originalUrl);
+                      loadVideoFromUrl(nextItem.originalUrl, nextItem.title, nextItem);
+                    }}
+                  >
+                    <ChevronRight size={22} />
+                  </button>
+                );
+              })()}
             </div>
-          )}
 
-          {/* Streaming flow pipeline above the movie player */}
-          <TorrentStats stats={torrentStats} duration={mediaDuration} isPlaying={isPlayerPlaying} />
-
-          {/* Core Player container + Next Movie button */}
-          <div className="player-stage-row">
-            <Player
-              currentVideo={currentVideo}
-              session={session}
-              mediaDuration={mediaDuration}
-              setMediaDuration={setMediaDuration}
-              needsTranscode={needsTranscode}
-              vcodec={vcodec}
-              acodec={acodec}
-              selectedQuality={selectedQuality}
-              setSelectedQuality={setSelectedQuality}
-              historyList={historyList}
-              authenticatedFetch={authenticatedFetch}
-              addToast={addToast}
-              logDebug={logDebug}
-              playerLoading={playerLoading}
-              playerLoaderMessage={playerLoaderMessage}
-              onRecoverTorrent={loadTorrent}
-              googleAuth={googleAuth}
-              onSyncProgress={updateHistoryProgress}
-              onTorrentStats={handleTorrentStats}
+            {/* Multi-file Torrent Explorer (only shown for multi-video packs) */}
+            <TorrentFilesExplorer
               torrentInfo={activeTorrentInfo}
-              torrentStats={torrentStats}
-              onPlayingChange={setIsPlayerPlaying}
+              onPlayFile={selectTorrentFile}
+              currentVideo={currentVideo}
               apiBaseUrl={streamApiBaseUrl}
-              disableFx={disableFx}
             />
-            {currentVideo && historyList.length > 1 && (() => {
-              const curIdx = historyList.findIndex((it) => it.id === currentVideo.id || it.originalUrl === currentVideo.originalUrl);
-              const nextItem = historyList[(curIdx >= 0 ? curIdx + 1 : 0) % historyList.length];
-              if (!nextItem) return null;
-              const nextTitle = cleanMovieTitle(nextItem.title);
-              return (
-                <button
-                  type="button"
-                  className="player-next-btn"
-                  title={`Next: ${nextTitle}`}
-                  aria-label={`Play next movie: ${nextTitle}`}
-                  onClick={() => {
-                    handleUrlInputChange(nextItem.originalUrl);
-                    loadVideoFromUrl(nextItem.originalUrl, nextItem.title, nextItem);
-                  }}
-                >
-                  <ChevronRight size={22} />
-                </button>
-              );
-            })()}
-          </div>
 
-          {/* Multi-file Torrent Explorer (only shown for multi-video packs) */}
-          <TorrentFilesExplorer
-            torrentInfo={activeTorrentInfo}
-            onPlayFile={selectTorrentFile}
-            currentVideo={currentVideo}
-            apiBaseUrl={streamApiBaseUrl}
-          />
-
-          {/* 3D Cylindrical "Continue watching" carousel (hidden while a movie is opening or playing) */}
-          {!currentVideo && !playerLoading && (
-            <FilmStripRail
-              list={historyList}
-              currentVideoId={currentVideo?.id}
-              isPlayerActive={false}
-              reduceMotion={disableFx}
-              activeTorrentInfo={activeTorrentInfo}
-              apiBaseUrl={streamApiBaseUrl}
-              onSelect={(item) => {
-                const open = () => {
-                  handleUrlInputChange(item.originalUrl);
-                  loadVideoFromUrl(item.originalUrl, item.title, item);
-                };
-                if (typeof document !== 'undefined' && typeof document.startViewTransition === 'function' && !disableFx) {
-                  document.startViewTransition(open);
-                } else {
-                  open();
-                }
-              }}
-            />
-          )}
-        </main>
-      </div>
+            {/* 3D Cylindrical "Continue watching" carousel (hidden while a movie is opening or playing) */}
+            {!currentVideo && !playerLoading && (
+              <FilmStripRail
+                list={historyList}
+                currentVideoId={currentVideo?.id}
+                isPlayerActive={false}
+                reduceMotion={disableFx}
+                activeTorrentInfo={activeTorrentInfo}
+                apiBaseUrl={streamApiBaseUrl}
+                onSelect={(item) => {
+                  const open = () => {
+                    handleUrlInputChange(item.originalUrl);
+                    loadVideoFromUrl(item.originalUrl, item.title, item);
+                  };
+                  if (typeof document !== 'undefined' && typeof document.startViewTransition === 'function' && !disableFx) {
+                    document.startViewTransition(open);
+                  } else {
+                    open();
+                  }
+                }}
+              />
+            )}
+          </main>
+        </div>
       )}
 
       <footer className="site-footer">
@@ -2490,48 +2536,48 @@ export default function App() {
       {/* Shortcuts modal dialog popup */}
       {showShortcuts && (
         <div className="shortcuts-overlay" onClick={(e) => { if (e.target === e.currentTarget) setShowShortcuts(false); }}>
-        <div className="shortcuts-dialog-modal glass-panel" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title" style={{ display: 'flex', flexDirection: 'column' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.2rem' }}>
-            <h3 id="shortcuts-title" style={{ margin: 0, fontSize: '1.5rem' }}>Keyboard Shortcuts</h3>
-            <button className="dialog-close-action" onClick={() => setShowShortcuts(false)} style={{ background: 'none', border: 'none', color: 'var(--text-dimmed)', cursor: 'pointer' }}>
-              <X size={20} />
-            </button>
+          <div className="shortcuts-dialog-modal glass-panel" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title" style={{ display: 'flex', flexDirection: 'column' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.2rem' }}>
+              <h3 id="shortcuts-title" style={{ margin: 0, fontSize: '1.5rem' }}>Keyboard Shortcuts</h3>
+              <button className="dialog-close-action" onClick={() => setShowShortcuts(false)} style={{ background: 'none', border: 'none', color: 'var(--text-dimmed)', cursor: 'pointer' }}>
+                <X size={20} />
+              </button>
+            </div>
+            <div className="shortcuts-list" style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Play / Pause</span>
+                <kbd className="kbd-key">Space</kbd>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Rewind 10 Seconds</span>
+                <kbd className="kbd-key">←</kbd>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Forward 10 Seconds</span>
+                <kbd className="kbd-key">→</kbd>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Volume Up</span>
+                <kbd className="kbd-key">↑</kbd>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Volume Down</span>
+                <kbd className="kbd-key">↓</kbd>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Mute / Unmute</span>
+                <kbd className="kbd-key">M</kbd>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Toggle Fullscreen</span>
+                <kbd className="kbd-key">F</kbd>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Toggle Theater Mode</span>
+                <kbd className="kbd-key">T</kbd>
+              </div>
+            </div>
           </div>
-          <div className="shortcuts-list" style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Play / Pause</span>
-              <kbd className="kbd-key">Space</kbd>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Rewind 10 Seconds</span>
-              <kbd className="kbd-key">←</kbd>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Forward 10 Seconds</span>
-              <kbd className="kbd-key">→</kbd>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Volume Up</span>
-              <kbd className="kbd-key">↑</kbd>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Volume Down</span>
-              <kbd className="kbd-key">↓</kbd>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Mute / Unmute</span>
-              <kbd className="kbd-key">M</kbd>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Toggle Fullscreen</span>
-              <kbd className="kbd-key">F</kbd>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Toggle Theater Mode</span>
-              <kbd className="kbd-key">T</kbd>
-            </div>
-          </div>
-        </div>
         </div>
       )}
 

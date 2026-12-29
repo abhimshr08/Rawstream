@@ -853,33 +853,35 @@ function updateCachedTorrentDuration(infoHash, duration, extra = null) {
   if (changed) persistTorrentMetaCache();
 }
 
+function decodeRawInfoHash(rawHash) {
+  if (!rawHash || typeof rawHash !== 'string') return null;
+  const trimmed = rawHash.trim();
+  if (/^[a-fA-F0-9]{40}$/.test(trimmed)) return trimmed.toLowerCase();
+  if (/^[a-zA-Z2-7]{32}$/.test(trimmed)) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = '';
+    for (const ch of trimmed.toUpperCase()) {
+      const val = alphabet.indexOf(ch);
+      if (val !== -1) bits += val.toString(2).padStart(5, '0');
+    }
+    let hex = '';
+    for (let i = 0; i + 4 <= bits.length; i += 4) {
+      hex += parseInt(bits.substring(i, i + 4), 2).toString(16);
+    }
+    if (/^[a-f0-9]{40}$/.test(hex)) return hex;
+  }
+  return null;
+}
+
 function extractInfoHash(source) {
   try {
     if (typeof source === 'string') {
       const trimmed = source.trim();
-      // Raw infoHash
-      if (/^[a-fA-F0-9]{40}$/.test(trimmed)) return trimmed.toLowerCase();
+      const directHash = decodeRawInfoHash(trimmed);
+      if (directHash) return directHash;
       // Magnet URI — read the btih directly (supports both 40-char hex and 32-char Base32)
       const match = trimmed.match(/xt=urn:btih:([a-zA-Z0-9]+)/i);
-      if (match) {
-        const rawHash = match[1];
-        if (/^[a-fA-F0-9]{40}$/.test(rawHash)) {
-          return rawHash.toLowerCase();
-        }
-        if (/^[a-zA-Z2-7]{32}$/.test(rawHash)) {
-          const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-          let bits = '';
-          for (const ch of rawHash.toUpperCase()) {
-            const val = alphabet.indexOf(ch);
-            if (val !== -1) bits += val.toString(2).padStart(5, '0');
-          }
-          let hex = '';
-          for (let i = 0; i + 4 <= bits.length; i += 4) {
-            hex += parseInt(bits.substring(i, i + 4), 2).toString(16);
-          }
-          if (/^[a-f0-9]{40}$/.test(hex)) return hex;
-        }
-      }
+      if (match) return decodeRawInfoHash(match[1]);
       return null;
     }
     const parsed = parseTorrent(source);

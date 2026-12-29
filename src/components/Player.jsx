@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, AlertTriangle, FileVideo, Check } from 'lucide-react';
+import { Play, AlertTriangle, FileVideo, Check, Share2 } from 'lucide-react';
 import Controls from './Controls';
 import { getHlsMode, setHlsMode, buildHlsPlaylistUrl } from '../hlsSource';
 import FilmLeaderLoader from './FilmLeaderLoader';
@@ -225,6 +225,7 @@ export default function Player({
   const [attachedMediaSrc, setAttachedMediaSrc] = useState('');
   const [videoReadyState, setVideoReadyState] = useState(0);
   const [torrentReady, setTorrentReady] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
   const [forceTranscodeForId, setForceTranscodeForId] = useState(null);
   const forceServerTranscode = !!currentVideo?.id && forceTranscodeForId === currentVideo.id;
   const setForceServerTranscode = (enabled) => {
@@ -3507,6 +3508,28 @@ export default function Player({
               title="Toggle HLS playback"
             >
               <span>HLS {hlsActive ? 'On' : 'Off'}</span>
+            </button>
+          )}
+          {currentVideo?.service === 'torrent' && currentVideo?.id && (
+            <button
+              type="button"
+              className={`metadata-badge ${shareCopied ? 'secondary' : ''}`}
+              style={{ cursor: 'pointer', border: 'none' }}
+              onClick={async () => {
+                const shareUrl = `${window.location.origin}${window.location.pathname}?play=${encodeURIComponent(currentVideo.id)}`;
+                try {
+                  await navigator.clipboard.writeText(shareUrl);
+                  setShareCopied(true);
+                  setTimeout(() => setShareCopied(false), 2000);
+                  if (addToast) addToast('Short share link copied!', 'success');
+                } catch {
+                  if (addToast) addToast(`Share link: ${shareUrl}`, 'info');
+                }
+              }}
+              title="Copy short share link (?play=infoHash)"
+            >
+              {shareCopied ? <Check size={12} /> : <Share2 size={12} />}
+              <span>{shareCopied ? 'Copied!' : 'Share link'}</span>
             </button>
           )}
         </div>
