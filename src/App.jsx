@@ -1620,6 +1620,7 @@ export default function App() {
                 rawStreamUrl: `/api/torrent/stream?infoHash=${encodeURIComponent(mergedInfo.infoHash)}&fileIndex=${encodeURIComponent(targetIndex)}`,
                 service: 'torrent',
                 torrentFileIndex: targetIndex,
+                serverTorrentReady: !!(backendInfo.cached || (backendInfo.files && backendInfo.files.length > 0)),
                 timestamp: Date.now()
               }, resumeSource);
 
@@ -1741,6 +1742,7 @@ export default function App() {
       rawStreamUrl: directTorrentUrl,
       service: 'torrent',
       torrentFileIndex: file.index,
+      serverTorrentReady: true,
       timestamp: Date.now()
     };
     setCurrentVideo(videoObj);

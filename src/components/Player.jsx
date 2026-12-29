@@ -225,7 +225,11 @@ export default function Player({
   const [attachedMediaSrc, setAttachedMediaSrc] = useState('');
   const [videoReadyState, setVideoReadyState] = useState(0);
   const [torrentReady, setTorrentReady] = useState(false);
-  const [forceServerTranscode, setForceServerTranscode] = useState(false);
+  const [forceTranscodeForId, setForceTranscodeForId] = useState(null);
+  const forceServerTranscode = !!currentVideo?.id && forceTranscodeForId === currentVideo.id;
+  const setForceServerTranscode = (enabled) => {
+    setForceTranscodeForId(enabled && currentVideo?.id ? currentVideo.id : null);
+  };
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isImmersive, setIsImmersive] = useState(false);
   const [isTheater, setIsTheater] = useState(false);
@@ -1311,9 +1315,16 @@ export default function Player({
     const infoHash = currentVideo?.id ? String(currentVideo.id).toLowerCase() : '';
     if (!isServerTorrent || !infoHash || !apiBaseUrl) return;
 
+    setForceServerTranscode(false);
+    // /api/torrent/info already resolved cached metadata & queued addTorrent,
+    // and /api/torrent/stream waits for readiness internally — unblock <video> immediately.
+    if (currentVideo?.serverTorrentReady) {
+      setTorrentReady(true);
+      return;
+    }
+
     let cancelled = false;
     setTorrentReady(false);
-    setForceServerTranscode(false);
 
     const pollTorrentReady = async () => {
       const maxWait = 90000; // 90 seconds max wait for cold swarms
@@ -1847,6 +1858,11 @@ export default function Player({
       resumePromptedKeyRef.current = resumeKey;
       setResumeTime(time);
       setShowResumePrompt(true);
+      if (currentVideo?.service === 'torrent' && apiBaseUrl && id) {
+        const idx = currentVideo.torrentFileIndex || 0;
+        const prefetchUrl = `${apiBaseUrl}/api/torrent/prefetch?infoHash=${encodeURIComponent(id)}&fileIndex=${encodeURIComponent(idx)}&time=${time.toFixed(1)}&duration=${duration.toFixed(1)}`;
+        fetch(prefetchUrl).catch(() => {});
+      }
       if (resumeTimeoutRef.current) clearTimeout(resumeTimeoutRef.current);
       resumeTimeoutRef.current = setTimeout(() => {
         setShowResumePrompt(false);
@@ -2729,7 +2745,7 @@ export default function Player({
     // Wait for torrent to have pieces downloaded before attempting playback
     if (isServerTorrent && apiBaseUrl && currentVideo?.id) {
       const infoHash = currentVideo.id.toLowerCase();
-      if (!torrentReady) {
+      if (!torrentReady && !currentVideo?.serverTorrentReady) {
         setLoaderMessage('Connecting to peers...');
         setIsBuffering(true);
         // Reset ready state for new torrent
