@@ -843,7 +843,8 @@ function updateCachedTorrentDuration(infoHash, duration, extra = null) {
       videoCodec: extra.videoCodec || '',
       audioCodec: extra.audioCodec || '',
       needsTranscode: !!extra.needsTranscode,
-      is10Bit: !!extra.is10Bit
+      is10Bit: !!extra.is10Bit,
+      brokenMp4Index: !!extra.brokenMp4Index
     };
     if (JSON.stringify(prev) !== JSON.stringify(next)) {
       cache[key].probes[fileIndex] = next;
@@ -2074,24 +2075,46 @@ app.get('/api/probe', async (req, res) => {
       const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
       console.log(`[Probe Log] resolvedUrl="${resolvedUrl}" isLocal=${isLocal}`);
 
-      // execFile (no shell) + argument array: the URL can never be interpreted as shell syntax.
-      const probeArgs = ['-v', 'error', '-show_format', '-show_streams', '-protocol_whitelist', FFMPEG_PROTOCOLS];
+      const baseArgs = ['-v', 'warning', '-show_format', '-show_streams', '-protocol_whitelist', FFMPEG_PROTOCOLS];
       // Tag requests coming from our own FFmpeg/ffprobe so /api/torrent/stream can
       // serve them a continuous stream while keeping the download window bounded.
       if (!isLocal || resolvedUrl.includes('/api/torrent/stream')) {
-        probeArgs.push('-headers', `X-RawStream-FFmpeg: 1\r\nX-RawStream-Probe: 1\r\nUser-Agent: ${ua}\r\n`);
+        baseArgs.push('-headers', `X-RawStream-FFmpeg: 1\r\nX-RawStream-Probe: 1\r\nUser-Agent: ${ua}\r\n`);
       }
       // Bound how much ffprobe reads before it finds the stream headers.
       // 1080p/4K MP4s can carry 4-12 MB moov atoms, so allow 16M probesize.
       const isTorrentProbe = resolvedUrl.includes('/api/torrent/stream');
-      probeArgs.push('-probesize', isTorrentProbe ? '16M' : '5M', '-analyzeduration', '5M');
-      probeArgs.push('-of', 'json', resolvedUrl);
+      const tailArgs = ['-probesize', isTorrentProbe ? '16M' : '5M', '-analyzeduration', '5M', '-of', 'json', resolvedUrl];
 
-      // Increase timeout when probing a raw torrent stream because piece
-      // retrieval can be slow; allow up to 90s for ffprobe to gather metadata.
-      const probeTimeout = isTorrentProbe ? 90000 : 20000;
-      const { stdout } = await execFilePromise(FFPROBE, probeArgs, { timeout: probeTimeout });
+      // For torrent streams, try non-seekable probe first (15s): faststart MP4s
+      // resolve in 1 HTTP request (<0.5s) even when their edit-list/chunk index
+      // would otherwise cause seekable ffprobe to scan hundreds of chunks.
+      // Fall back to seekable ffprobe for non-faststart MP4s or MKV/AVI.
+      let stdout = '';
+      let probeStderr = '';
+      if (isTorrentProbe) {
+        try {
+          const fastRes = await execFilePromise(FFPROBE, [...baseArgs, '-seekable', '0', ...tailArgs], { timeout: 15000 });
+          const fastMeta = JSON.parse(fastRes.stdout || '{}');
+          if (Array.isArray(fastMeta.streams) && fastMeta.streams.length > 0) {
+            stdout = fastRes.stdout;
+            probeStderr = fastRes.stderr || '';
+          }
+        } catch (e) {
+          // Fall through to normal seekable probe
+        }
+      }
+      if (!stdout) {
+        const probeTimeout = isTorrentProbe ? 90000 : 20000;
+        const fullRes = await execFilePromise(FFPROBE, [...baseArgs, ...tailArgs], { timeout: probeTimeout });
+        stdout = fullRes.stdout;
+        probeStderr = fullRes.stderr || '';
+      }
       const meta = JSON.parse(stdout);
+      const brokenMp4Index = /Cannot find an index entry before timestamp|Missing key frame while searching for timestamp/i.test(probeStderr);
+      if (brokenMp4Index) {
+        console.log(`[Probe] Detected broken MP4 edit-list/index on ${resolvedUrl} — flagging for sequential HLS remux`);
+      }
       const video = meta.streams.find(s => s.codec_type === 'video');
       const audio = meta.streams.find(s => s.codec_type === 'audio');
 
@@ -2115,9 +2138,9 @@ app.get('/api/probe', async (req, res) => {
       const containerSupported = supportedContainers.some(c => container.toLowerCase().includes(c));
       const videoSupported     = supportedVideoCodecs.includes(videoCodec.toLowerCase()) && !is10Bit;
       const audioSupported     = supportedAudioCodecs.includes(audioCodec.toLowerCase());
-      const needsTranscode     = !containerSupported || !videoSupported || !audioSupported;
+      const needsTranscode     = !containerSupported || !videoSupported || !audioSupported || brokenMp4Index;
 
-      const result = { needsTranscode, container, videoCodec, audioCodec, pixFmt, profile, is10Bit, duration, videoSupported, audioSupported, containerSupported };
+      const result = { needsTranscode, brokenMp4Index, container, videoCodec, audioCodec, pixFmt, profile, is10Bit, duration, videoSupported, audioSupported, containerSupported };
       // Cache successful probes for 10min; fallback (duration=0) for 30s to avoid
       // repeated ffprobe timeouts on slow torrents. A later probe can still refresh.
       const ttl = result.duration > 0 ? PROBE_CACHE_TTL_MS : PROBE_FALLBACK_TTL_MS;
@@ -2134,7 +2157,8 @@ app.get('/api/probe', async (req, res) => {
             videoCodec,
             audioCodec,
             needsTranscode,
-            is10Bit
+            is10Bit,
+            brokenMp4Index
           });
         }
       } catch (e) { /* not a torrent stream */ }
@@ -2278,6 +2302,75 @@ async function withHlsSlot(fn, signal) {
     const next = hlsWaiters.shift();
     if (next) next();
   }
+}
+
+const hlsSequentialRemuxes = new Map();
+
+function hlsSequentialDir(infoHash, fileIndex, variant) {
+  return path.join(HLS_CACHE_DIR, infoHash.toLowerCase(), String(fileIndex), `${variant}_seq`);
+}
+
+async function ensureSequentialHlsRemux(infoHash, fileIndex, variant) {
+  const dir = hlsSequentialDir(infoHash, fileIndex, variant);
+  const playlistPath = path.join(dir, 'seq.m3u8');
+  const key = `${infoHash.toLowerCase()}:${fileIndex}:${variant}`;
+  let entry = hlsSequentialRemuxes.get(key);
+
+  if (!entry && !(fs.existsSync(playlistPath) && fs.readFileSync(playlistPath, 'utf8').includes('#EXT-X-ENDLIST'))) {
+    fs.mkdirSync(dir, { recursive: true });
+    const source = hlsSourceUrl(infoHash, fileIndex);
+    const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
+    const args = [
+      '-hide_banner', '-loglevel', 'error',
+      '-seekable', '0',
+      '-headers', `X-RawStream-FFmpeg: 1\r\nUser-Agent: ${ua}\r\n`,
+      '-protocol_whitelist', FFMPEG_PROTOCOLS,
+      '-i', source,
+      '-map', '0:v:0', '-map', '0:a:0?',
+      '-c:v', 'copy', '-c:a', 'copy',
+      '-f', 'hls',
+      '-hls_time', '6',
+      '-hls_list_size', '0',
+      '-hls_playlist_type', 'event',
+      '-hls_flags', 'temp_file',
+      '-hls_segment_filename', path.join(dir, 'seq_%05d.ts'),
+      playlistPath
+    ];
+    console.log(`[HLS] Starting sequential -c copy remux for ${infoHash}/${fileIndex}`);
+    const ff = spawn(FFMPEG, args);
+    let stderr = '';
+    ff.stderr.on('data', (chunk) => {
+      stderr = (stderr + chunk.toString()).slice(-2000);
+    });
+    const done = new Promise((resolve, reject) => {
+      ff.on('error', reject);
+      ff.on('close', (code) => {
+        if (code === 0) {
+          console.log(`[HLS] Sequential remux complete for ${infoHash}/${fileIndex}`);
+          pruneHlsCache();
+          resolve(playlistPath);
+        } else {
+          reject(new Error(`Sequential HLS remux failed (code ${code}): ${stderr.trim()}`));
+        }
+      });
+    });
+    done.finally(() => {
+      if (hlsSequentialRemuxes.get(key) === entry) hlsSequentialRemuxes.delete(key);
+    }).catch((err) => console.warn('[HLS] Sequential remux error:', err.message));
+    entry = { ff, done, dir, playlistPath };
+    hlsSequentialRemuxes.set(key, entry);
+  }
+
+  // Wait up to 20s for the first segment to appear in seq.m3u8
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(playlistPath)) {
+      const content = fs.readFileSync(playlistPath, 'utf8');
+      if (/seq_\d{5}\.ts/.test(content)) return playlistPath;
+    }
+    await new Promise(r => setTimeout(r, 250));
+  }
+  return playlistPath;
 }
 
 let hlsPruneRunning = false;
@@ -2579,6 +2672,28 @@ app.get('/api/hls/playlist.m3u8', async (req, res) => {
   }
 
   const variant = hlsVariantKey(vcodec, acodec);
+  const metaProbe = getCachedTorrentMeta(infoHash)?.probes?.[String(fileIndex)];
+  if (metaProbe?.brokenMp4Index && (!vcodec || vcodec === 'h264') && (!acodec || acodec === 'aac')) {
+    try {
+      const seqPlaylistPath = await ensureSequentialHlsRemux(infoHash, fileIndex, variant);
+      if (fs.existsSync(seqPlaylistPath)) {
+        const raw = fs.readFileSync(seqPlaylistPath, 'utf8');
+        const rewritten = raw.split('\n').map((line) => {
+          const trimmed = line.trim();
+          if (/^seq_\d{5}\.ts$/.test(trimmed)) {
+            const q = new URLSearchParams({ infoHash, fileIndex: String(fileIndex), seq: trimmed, vcodec, acodec });
+            return `segment.ts?${q.toString()}`;
+          }
+          return line;
+        }).join('\n');
+        res.send(rewritten);
+        return;
+      }
+    } catch (err) {
+      console.warn(`[HLS] Sequential playlist failed for ${infoHash}/${fileIndex}:`, err.message);
+    }
+  }
+
   const segKey = hlsSegSecondsKey(infoHash, fileIndex, variant);
   const seg0Path = hlsSegmentPath(infoHash, fileIndex, variant, 0, 0);
   // Prefer the length this torrent already settled on so repeated playlist
@@ -2630,11 +2745,30 @@ app.get('/api/hls/playlist.m3u8', async (req, res) => {
 app.get('/api/hls/segment.ts', async (req, res) => {
   const infoHash = String(req.query.infoHash || '').toLowerCase();
   const fileIndex = parseInt(req.query.fileIndex || '0', 10) || 0;
+  const seqName = String(req.query.seq || '');
   const index = parseInt(req.query.i || '-1', 10);
   const vcodec = String(req.query.vcodec || '').toLowerCase();
   const acodec = String(req.query.acodec || '').toLowerCase();
 
-  if (!/^[a-f0-9]{40}$/.test(infoHash) || !Number.isFinite(index) || index < 0) {
+  if (!/^[a-f0-9]{40}$/.test(infoHash)) {
+    res.status(400).end();
+    return;
+  }
+
+  if (seqName) {
+    if (!/^seq_\d{5}\.ts$/.test(seqName)) { res.status(400).end(); return; }
+    const variant = hlsVariantKey(vcodec, acodec);
+    const seqPath = path.join(hlsSequentialDir(infoHash, fileIndex, variant), seqName);
+    const deadline = Date.now() + 15000;
+    while (!fs.existsSync(seqPath) && Date.now() < deadline && !req.destroyed) {
+      await new Promise(r => setTimeout(r, 200));
+    }
+    if (!fs.existsSync(seqPath) || req.destroyed) { res.status(404).end(); return; }
+    serveHlsFile(req, res, seqPath);
+    return;
+  }
+
+  if (!Number.isFinite(index) || index < 0) {
     res.status(400).end();
     return;
   }
