@@ -223,7 +223,13 @@ export default function AuthOverlay({
         <div className="auth-header">
           <BrandMark className="rs-brand-mark auth-brand-mark" />
           <h2>Raw<span>Stream</span></h2>
-          <p id="auth-subtitle">{isRegister ? 'Create a secure streaming profile' : 'Sign in to access your media library'}</p>
+          <p id="auth-subtitle">
+            {isRegister
+              ? 'Create a secure streaming profile'
+              : isReset
+                ? 'Reset password using your recovery key'
+                : 'Sign in to access your media library'}
+          </p>
         </div>
 
                 {backendReachable === false && !isOfflineMode && (
@@ -267,7 +273,7 @@ export default function AuthOverlay({
           </div>
         )}
 
-        {!isRegister ? (
+        {!isRegister && !isReset ? (
           <form id="login-form" className="auth-form" onSubmit={handleLoginSubmit}>
             <div className="auth-input-group">
               <label htmlFor="login-username">Username</label>
