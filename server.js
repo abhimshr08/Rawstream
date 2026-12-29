@@ -137,12 +137,18 @@ function parseMp4Layout(buf) {
   while (offset + 8 <= buf.length) {
     let size = buf.readUInt32BE(offset);
     const type = buf.toString('latin1', offset + 4, offset + 8);
-    if (type === 'moov') return { faststart: true, moovOffset: 0 };
     let header = 8;
     if (size === 1) {
       if (offset + 16 > buf.length) return null;
       size = Number(buf.readBigUInt64BE(offset + 8));
       header = 16;
+    }
+    if (type === 'moov') {
+      return {
+        faststart: true,
+        moovOffset: rel,
+        moovEnd: size >= header ? rel + size : null
+      };
     }
     if (type === 'mdat') {
       if (size === 0) return { faststart: false, moovOffset: null };
@@ -3480,9 +3486,12 @@ app.get('/api/torrent/stream', async (req, res) => {
     // chunk as they play. FFmpeg/ffprobe (tagged with a custom header) need a
     // continuous stream, so they keep the full range but get a bounded sliding
     // download window instead.
-    const MAX_BROWSER_CHUNK = 32 * 1024 * 1024; // 32MB per browser response
-    const MAX_INITIAL_BROWSER_CHUNK = 8 * 1024 * 1024; // 8MB fast start for cold initial byte=0- requests
-    const LOOKAHEAD_BYTES = 64 * 1024 * 1024;   // keep ~64MB queued ahead
+    const clientUa = String(req.headers['user-agent'] || '');
+    const isMobileClient = /iPhone|iPad|iPod|CriOS|FxiOS|Android|Mobile|AppleCoreMedia/i.test(clientUa);
+    // Keep parallel CoreMedia range probes lightweight on mobile tunnels instead of dumping 32MB x 3.
+    const MAX_BROWSER_CHUNK = isMobileClient ? 3 * 1024 * 1024 : 8 * 1024 * 1024;
+    const MAX_INITIAL_BROWSER_CHUNK = isMobileClient ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
+    const LOOKAHEAD_BYTES = isMobileClient ? 24 * 1024 * 1024 : 64 * 1024 * 1024;
     // ffprobe is advisory (codecs/duration): it must never out-prioritise the
     // bytes the player is waiting for, or a cold start slows down while the
     // probe downloads its own copy of the first pieces.
@@ -3566,9 +3575,21 @@ app.get('/api/torrent/stream', async (req, res) => {
     let servedEnd = requestedEnd;
     if (rangeHeader && !isFfmpeg) {
       const isOpenInitial = start === 0 && isFullOpenRange;
-      const chunkCap = (isOpenInitial && moovEndPiece != null)
-        ? 512 * 1024
-        : (isOpenInitial ? MAX_INITIAL_BROWSER_CHUNK : MAX_BROWSER_CHUNK);
+      const layout = torrent._rsMp4Layout;
+      let chunkCap = MAX_BROWSER_CHUNK;
+      if (isOpenInitial && moovEndPiece != null) {
+        chunkCap = 512 * 1024;
+      } else if (isOpenInitial) {
+        if (layout?.faststart && layout?.moovEnd > 0) {
+          // Send full moov atom + short lead-in so large moov headers (e.g. 8.9MB) are not truncated.
+          chunkCap = Math.min(12 * 1024 * 1024, Math.max(2 * 1024 * 1024, layout.moovEnd + 256 * 1024));
+        } else {
+          chunkCap = MAX_INITIAL_BROWSER_CHUNK;
+        }
+      } else if (isFullOpenRange && layout?.faststart && layout?.moovEnd > start && start < 256 * 1024) {
+        // Bound secondary near-0 moov reads (e.g. bytes=534- or 4096-) cleanly to moov remainder.
+        chunkCap = Math.min(12 * 1024 * 1024, Math.max(MAX_BROWSER_CHUNK, (layout.moovEnd - start) + 128 * 1024));
+      }
       const wantsWholeRest = !explicitEnd || (requestedEnd - start + 1) > chunkCap;
       if (wantsWholeRest) {
         servedEnd = Math.min(requestedEnd, start + chunkCap - 1);
