@@ -379,20 +379,20 @@ export default function App() {
     setTorrentStats(stats);
     const resolvedName = String(stats?.name || '').trim();
     if (!resolvedName || isPlaceholderTorrentTitle(resolvedName)) return;
-    let updatedForHistory = null;
     setCurrentVideo((prev) => {
       if (!prev || prev.service !== 'torrent' || !isPlaceholderTorrentTitle(prev.title)) return prev;
-      const updated = { ...prev, title: resolvedName };
-      if (!resolvedTitleSyncedRef.current.has(prev.id)) {
-        resolvedTitleSyncedRef.current.add(prev.id);
-        updatedForHistory = updated;
-      }
-      return updated;
+      return { ...prev, title: resolvedName };
     });
-    if (updatedForHistory && addToHistoryRef.current) {
-      void addToHistoryRef.current(updatedForHistory);
-    }
   }, []);
+
+  useEffect(() => {
+    if (!currentVideo || currentVideo.service !== 'torrent' || isPlaceholderTorrentTitle(currentVideo.title)) return;
+    const existing = historyList.find((item) => item.id === currentVideo.id);
+    if (existing && isPlaceholderTorrentTitle(existing.title) && !resolvedTitleSyncedRef.current.has(currentVideo.id)) {
+      resolvedTitleSyncedRef.current.add(currentVideo.id);
+      if (addToHistoryRef.current) void addToHistoryRef.current(currentVideo);
+    }
+  }, [currentVideo?.id, currentVideo?.title, historyList]);
 
   // References
   const debugLogsEndRef = useRef(null);
