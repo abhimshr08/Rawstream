@@ -3693,10 +3693,14 @@ app.get('/api/torrent/stream', async (req, res) => {
     }
     const selectedRanges = [];
     try {
+      const activeFroms = [...torrent._activeRangeMap.values()].map((r) => r.from);
+      const minActiveFrom = activeFroms.length > 0 ? Math.min(...activeFroms) : startPiece;
+      const isLeadingRange = isProbe || startPiece <= minActiveFrom + 1;
+      const immediatePriority = isLeadingRange ? priorityHigh : priorityLow;
       const immediateEnd = Math.min(servedEndPiece, Math.floor((absStart + 8 * 1024 * 1024) / pieceLength));
-      torrent.select(startPiece, immediateEnd, priorityHigh);
+      torrent.select(startPiece, immediateEnd, immediatePriority);
       selectedRanges.push([startPiece, immediateEnd]);
-      if (!isProbe && typeof torrent.critical === 'function') {
+      if (!isProbe && isLeadingRange && typeof torrent.critical === 'function') {
         let firstMissing = startPiece;
         if (torrent.bitfield) {
           for (let p = startPiece; p <= servedEndPiece; p++) {
