@@ -753,22 +753,27 @@ export default function App() {
     }
   }, [session.username, session.token, apiBaseUrl, backendUrlResolved]);
 
-  // Support short share links (?play=<infoHash_or_url>) — auto-play once authenticated & backend is ready.
+  // Support deep links & share links (?play=<infoHash_or_url>) — preserve in URL so refresh reloads the same movie.
   const pendingPlayRef = useRef((() => {
     if (typeof window === 'undefined') return '';
     try {
       const params = new URLSearchParams(window.location.search);
-      const playVal = (params.get('play') || '').trim();
-      if (playVal) {
-        params.delete('play');
-        const nextQs = params.toString();
-        const cleanUrl = `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}${window.location.hash || ''}`;
-        window.history.replaceState({}, '', cleanUrl);
-        return playVal;
-      }
+      return (params.get('play') || '').trim();
     } catch (e) { /* ignore */ }
     return '';
   })());
+  const isPopStateNavRef = useRef(false);
+
+  const buildPlayUrl = (playVal) => {
+    const params = new URLSearchParams(window.location.search);
+    if (playVal) {
+      params.set('play', playVal);
+    } else {
+      params.delete('play');
+    }
+    const qs = params.toString();
+    return `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash || ''}`;
+  };
 
   useEffect(() => {
     if (!backendUrlResolved || !pendingPlayRef.current) return;
@@ -778,6 +783,53 @@ export default function App() {
     handleUrlInputChange(target);
     loadVideoFromUrl(target);
   }, [backendUrlResolved, session.token, isOfflineMode]);
+
+  // Keep browser URL (?play=...) and document.title in sync with currentVideo so Refresh reloads the same movie.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (currentVideo) {
+      const title = cleanMovieTitle(currentVideo.title) || currentVideo.title || 'Streaming';
+      document.title = `${title} — RawStream`;
+      const playVal = (currentVideo.service === 'torrent' || /^[a-f0-9]{40}$/i.test(currentVideo.id || ''))
+        ? currentVideo.id
+        : (currentVideo.originalUrl && !currentVideo.originalUrl.startsWith('blob:') ? currentVideo.originalUrl : '');
+      if (playVal) {
+        const currentParam = (new URLSearchParams(window.location.search).get('play') || '').trim();
+        if (currentParam !== playVal) {
+          const nextUrl = buildPlayUrl(playVal);
+          if (isPopStateNavRef.current || currentParam) {
+            window.history.replaceState({ play: playVal }, '', nextUrl);
+          } else {
+            window.history.pushState({ play: playVal }, '', nextUrl);
+          }
+        }
+      }
+      isPopStateNavRef.current = false;
+    } else {
+      document.title = 'RawStream';
+      isPopStateNavRef.current = false;
+    }
+  }, [currentVideo?.id, currentVideo?.title, currentVideo?.service, currentVideo?.originalUrl]);
+
+  // Handle browser Back / Forward buttons cleanly between carousel and movie view.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      const playVal = (params.get('play') || '').trim();
+      isPopStateNavRef.current = true;
+      if (!playVal) {
+        handleLogoClick({ skipHistoryPush: true });
+      } else if (session.token || isOfflineMode) {
+        handleUrlInputChange(playVal);
+        loadVideoFromUrl(playVal);
+      } else {
+        pendingPlayRef.current = playVal;
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [session.token, isOfflineMode]);
 
   useEffect(() => {
     const uname = session.username || 'guest';
@@ -1064,7 +1116,8 @@ export default function App() {
 
   const loadSeqRef = useRef(0);
 
-  const handleLogoClick = () => {
+  const handleLogoClick = (opts = {}) => {
+    const skipHistoryPush = !!opts?.skipHistoryPush;
     loadSeqRef.current += 1;
     clearTorrentPolling();
     setShowAddModal(false);
@@ -1087,6 +1140,15 @@ export default function App() {
       setShowAuth(false);
     }
     if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('play')) {
+        const cleanUrl = buildPlayUrl('');
+        if (skipHistoryPush) {
+          window.history.replaceState({}, '', cleanUrl);
+        } else {
+          window.history.pushState({}, '', cleanUrl);
+        }
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
