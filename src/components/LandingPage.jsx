@@ -1,12 +1,46 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Link2, ListVideo, Play, HardDrive, Magnet, Cloud } from 'lucide-react';
+import gsap from 'gsap';
+import { ScrollTrigger } from 'gsap/ScrollTrigger';
+import { useGSAP } from '@gsap/react';
 import ProjectorBeam from './ProjectorBeam';
+
+gsap.registerPlugin(ScrollTrigger, useGSAP);
 
 /**
  * Logged-out cinema landing page.
  * Hero inside the projector beam -> 3-step sequence -> supported sources.
  */
 export default function LandingPage({ onSignIn, reduceMotion = false }) {
+  const containerRef = useRef(null);
+
+  useGSAP(() => {
+    if (reduceMotion) return;
+    gsap.from('.landing-hero-inner > *', {
+      y: 22,
+      opacity: 0,
+      duration: 0.7,
+      stagger: 0.1,
+      ease: 'power3.out',
+      clearProps: 'transform,opacity',
+    });
+    gsap.utils.toArray('.landing-reveal').forEach((el, idx) => {
+      gsap.from(el, {
+        y: 24,
+        opacity: 0,
+        duration: 0.55,
+        delay: (idx % 3) * 0.08,
+        ease: 'power2.out',
+        clearProps: 'transform,opacity',
+        scrollTrigger: {
+          trigger: el,
+          start: 'top 90%',
+          once: true,
+        },
+      });
+    });
+  }, { scope: containerRef, dependencies: [reduceMotion] });
+
   const steps = [
     {
       num: '01',
@@ -47,7 +81,7 @@ export default function LandingPage({ onSignIn, reduceMotion = false }) {
   ];
 
   return (
-    <div className="landing-page">
+    <div ref={containerRef} className="landing-page">
       <section className="landing-hero">
         <ProjectorBeam reduceMotion={reduceMotion} />
         <div className="landing-hero-inner">

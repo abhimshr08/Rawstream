@@ -1,8 +1,22 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { Layers, User, Pause, ChevronDown, ChevronUp } from 'lucide-react';
+import gsap from 'gsap';
+import { useGSAP } from '@gsap/react';
+
+gsap.registerPlugin(useGSAP);
 
 export default function TorrentStats({ stats, duration = 0, isPlaying = true }) {
   const [showDetails, setShowDetails] = useState(false);
+  const cardRef = useRef(null);
+
+  useGSAP(() => {
+    if (!cardRef.current) return;
+    gsap.fromTo(
+      cardRef.current,
+      { y: 12, opacity: 0 },
+      { y: 0, opacity: 1, duration: 0.4, ease: 'power2.out', clearProps: 'transform,opacity' }
+    );
+  }, { dependencies: [Boolean(stats)] });
 
   if (!stats) return null;
 
@@ -86,7 +100,7 @@ export default function TorrentStats({ stats, duration = 0, isPlaying = true }) 
   }
 
   return (
-    <div id="torrent-stats-card" className="torrent-stats-card stats-card glass-panel flow-card" style={{ marginTop: '1.25rem' }}>
+    <div ref={cardRef} id="torrent-stats-card" className="torrent-stats-card stats-card glass-panel flow-card" style={{ marginTop: '1.25rem' }}>
       <div className="flow-card-top">
         <div className="flow-title-row">
           <span className={`status-indicator ${isPausedState ? 'paused' : 'live'}`}></span>

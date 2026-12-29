@@ -1,7 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { User, Lock, Key, CheckCircle, AlertTriangle, Copy, Check } from 'lucide-react';
+import gsap from 'gsap';
+import { useGSAP } from '@gsap/react';
 import { mockLogin, mockRegister } from '../utils/mockBackend';
 import BrandMark from './BrandMark';
+
+gsap.registerPlugin(useGSAP);
 
 export default function AuthOverlay({
   show,
@@ -23,6 +27,25 @@ export default function AuthOverlay({
 
   const isRegister = authMode === 'register';
   const isReset = authMode === 'reset';
+  const overlayRef = useRef(null);
+
+  useGSAP(() => {
+    if (!show) return;
+    gsap.fromTo(
+      '.auth-card',
+      { y: 18, scale: 0.96, opacity: 0 },
+      { y: 0, scale: 1, opacity: 1, duration: 0.45, ease: 'power3.out', clearProps: 'transform,opacity' }
+    );
+  }, { scope: overlayRef, dependencies: [show] });
+
+  useGSAP(() => {
+    if (!show) return;
+    gsap.fromTo(
+      '.auth-form',
+      { y: 8, opacity: 0 },
+      { y: 0, opacity: 1, duration: 0.28, ease: 'power2.out', clearProps: 'transform,opacity' }
+    );
+  }, { scope: overlayRef, dependencies: [authMode, show] });
 
   if (!show) return null;
 
@@ -195,7 +218,7 @@ export default function AuthOverlay({
   };
 
   return (
-    <div className={`auth-overlay ${show ? '' : 'hidden'}`}>
+    <div ref={overlayRef} className={`auth-overlay ${show ? '' : 'hidden'}`}>
       <div className="auth-card glass-panel">
         <div className="auth-header">
           <BrandMark className="rs-brand-mark auth-brand-mark" />
