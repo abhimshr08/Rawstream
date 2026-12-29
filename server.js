@@ -4187,6 +4187,36 @@ function upgradeUserPassword(user, password) {
   void saveUsers(users);
 }
 
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function generateRecoveryKey() {
+  const bytes = crypto.randomBytes(12);
+  let raw = '';
+  for (let i = 0; i < 12; i += 1) {
+    raw += RECOVERY_ALPHABET[bytes[i] % RECOVERY_ALPHABET.length];
+  }
+  return `RAW-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+}
+
+function normalizeRecoveryKey(key) {
+  return typeof key === 'string' ? key.toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+}
+
+function hashRecoveryKey(key) {
+  const normalized = normalizeRecoveryKey(key);
+  const { salt, passwordHash, passwordAlgo } = hashPassword(normalized);
+  return { recoverySalt: salt, recoveryHash: passwordHash, recoveryAlgo: passwordAlgo };
+}
+
+function verifyRecoveryKey(user, key) {
+  const normalized = normalizeRecoveryKey(key);
+  if (!normalized || normalized.length < 8 || normalized.length > 64) return false;
+  if (user?.recoveryAlgo === 'scrypt' && user.recoverySalt && user.recoveryHash) {
+    const computed = crypto.scryptSync(normalized, user.recoverySalt, SCRYPT_KEYLEN).toString('hex');
+    return constantTimeEqualHex(computed, user.recoveryHash);
+  }
+  return false;
+}
+
 function verifyPassword(user, password) {
   if (typeof password !== 'string' || password.length === 0 || password.length > 4096) return false;
 
@@ -4459,12 +4489,17 @@ app.post('/api/auth/register', async (req, res) => {
     }
 
     const { salt, passwordHash, passwordAlgo } = hashPassword(password);
+    const recoveryKey = generateRecoveryKey();
+    const { recoverySalt, recoveryHash, recoveryAlgo } = hashRecoveryKey(recoveryKey);
 
     users[cleanUsername] = {
       username: cleanUsername,
       salt,
       passwordHash,
       passwordAlgo,
+      recoverySalt,
+      recoveryHash,
+      recoveryAlgo,
       createdAt: Date.now(),
       isAdmin: false
     };
@@ -4481,7 +4516,7 @@ app.post('/api/auth/register', async (req, res) => {
     pruneSessionsForUser(cleanUsername, MAX_SESSIONS_PER_USER);
     await saveSessions();
 
-    res.json({ success: true, token, username: cleanUsername, isAdmin: false });
+    res.json({ success: true, token, username: cleanUsername, isAdmin: false, recoveryKey });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -4567,6 +4602,92 @@ app.get('/api/auth/me', (req, res) => {
     return;
   }
   res.json({ username: session.username, isAdmin: !!session.isAdmin });
+});
+
+app.post('/api/auth/recovery-key', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  const authHeader = req.headers['authorization'];
+  const token = authHeader && authHeader.split(' ')[1];
+  const session = token ? activeSessions.get(token) : null;
+  if (!session) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  if (session.isAdmin) {
+    res.status(400).json({ error: 'Admin password is managed by server environment' });
+    return;
+  }
+  const users = getUsers();
+  const user = users[session.username];
+  if (!user) {
+    res.status(404).json({ error: 'User not found' });
+    return;
+  }
+  const recoveryKey = generateRecoveryKey();
+  Object.assign(user, hashRecoveryKey(recoveryKey));
+  users[user.username] = user;
+  await saveUsers(users);
+  res.json({ success: true, recoveryKey });
+});
+
+app.post('/api/auth/reset-password', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  try {
+    const raw = await readRawBody(req);
+    const { username, recoveryKey, newPassword } = JSON.parse(raw.toString() || '{}');
+    if (typeof username !== 'string' || typeof recoveryKey !== 'string' || typeof newPassword !== 'string') {
+      res.status(400).json({ error: 'Username, recovery key, and new password are required' });
+      return;
+    }
+    const cleanUsername = username.trim();
+    if (!cleanUsername || cleanUsername.length > 64) {
+      res.status(400).json({ error: 'Invalid username or recovery key' });
+      return;
+    }
+    const throttleKeys = authThrottleKeys(req, cleanUsername);
+    const throttleMs = authThrottleRemainingMs(throttleKeys);
+    if (throttleMs > 0) {
+      res.setHeader('Retry-After', String(Math.ceil(throttleMs / 1000)));
+      res.status(429).json({ error: 'Too many failed attempts. Please try again later.' });
+      return;
+    }
+    if (newPassword.length < 6 || newPassword.length > 4096) {
+      res.status(400).json({ error: 'Password must be between 6 and 4096 characters' });
+      return;
+    }
+    const adminUsername = (process.env.ADMIN_USERNAME || 'admin').trim();
+    if (cleanUsername.toLowerCase() === adminUsername.toLowerCase()) {
+      res.status(403).json({ error: 'Invalid username or recovery key' });
+      return;
+    }
+
+    const users = getUsers();
+    const user = users[cleanUsername];
+    if (!user || user.isAdmin || !verifyRecoveryKey(user, recoveryKey)) {
+      recordAuthFailure(throttleKeys);
+      res.status(401).json({ error: 'Invalid username or recovery key' });
+      return;
+    }
+    clearAuthFailures(throttleKeys);
+    const nextRecoveryKey = generateRecoveryKey();
+    Object.assign(user, hashPassword(newPassword), hashRecoveryKey(nextRecoveryKey));
+    delete user.password;
+    users[user.username] = user;
+    await saveUsers(users);
+
+    for (const [tok, sess] of activeSessions.entries()) {
+      if (sess?.username === user.username) activeSessions.delete(tok);
+    }
+    await saveSessions();
+
+    res.json({
+      success: true,
+      recoveryKey: nextRecoveryKey,
+      message: 'Password updated. Save your new recovery key.'
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // ─── Admin Dashboard Endpoints ────────────────────────────────────────────────

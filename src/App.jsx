@@ -189,6 +189,8 @@ export default function App() {
   const [connectionTesting, setConnectionTesting] = useState(false);
   const [connectionTestResult, setConnectionTestResult] = useState(null); // 'ok' | 'fail'
   const [connectionTestError, setConnectionTestError] = useState('');
+  const [generatedRecoveryKey, setGeneratedRecoveryKey] = useState('');
+  const [recoveryKeyLoading, setRecoveryKeyLoading] = useState(false);
 
   // Helper to add tunnel browser warning bypass headers (memoized to avoid effect loops)
   const fetchWithTunnel = useCallback((url, options = {}) => {
@@ -2426,6 +2428,66 @@ export default function App() {
               same-origin. Stored locally in your browser.
             </p>
           </div>
+
+          {!isOfflineMode && session.token && !session.isAdmin && (
+            <div className="auth-input-group" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', background: 'var(--paper)', padding: '0.75rem', borderRadius: '6px', border: '1px solid var(--line)' }}>
+              <span style={{ fontSize: '0.85rem', color: 'var(--ink)', fontWeight: '500' }}>Account Recovery Key</span>
+              <span style={{ fontSize: '0.72rem', color: 'var(--muted)', lineHeight: '1.35' }}>
+                Generate a one-time key (`RAW-...`) so you can reset your password if you ever forget it. Generating a new key replaces any previous one.
+              </span>
+              {generatedRecoveryKey && (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.45rem 0.65rem', borderRadius: '6px', background: 'rgba(99, 102, 241, 0.08)', border: '1px solid rgba(99, 102, 241, 0.25)', fontFamily: 'monospace', fontSize: '0.85rem', fontWeight: 600 }}>
+                  <span>{generatedRecoveryKey}</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(generatedRecoveryKey);
+                        addToast('Recovery key copied!', 'success');
+                      } catch { /* ignore */ }
+                    }}
+                    style={{ background: 'transparent', border: '1px solid var(--line)', borderRadius: '4px', padding: '0.2rem 0.5rem', fontSize: '0.72rem', cursor: 'pointer', color: 'var(--ink)' }}
+                  >
+                    Copy
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                disabled={recoveryKeyLoading}
+                onClick={async () => {
+                  setRecoveryKeyLoading(true);
+                  try {
+                    const res = await sessionFetch(session, '/api/auth/recovery-key', { method: 'POST' });
+                    const data = await res.json();
+                    if (res.ok && data.recoveryKey) {
+                      setGeneratedRecoveryKey(data.recoveryKey);
+                      addToast('Recovery key generated — save it somewhere safe!', 'success');
+                    } else {
+                      addToast(data.error || 'Failed to generate recovery key', 'error');
+                    }
+                  } catch {
+                    addToast('Failed to generate recovery key', 'error');
+                  } finally {
+                    setRecoveryKeyLoading(false);
+                  }
+                }}
+                style={{
+                  alignSelf: 'flex-start',
+                  background: 'var(--accent-primary)',
+                  border: 'none',
+                  borderRadius: '4px',
+                  padding: '0.4rem 0.8rem',
+                  color: '#ffffff',
+                  fontSize: '0.78rem',
+                  cursor: recoveryKeyLoading ? 'not-allowed' : 'pointer',
+                  fontWeight: '500'
+                }}
+              >
+                {recoveryKeyLoading ? 'Generating…' : (generatedRecoveryKey ? 'Rotate Recovery Key' : 'Generate Recovery Key')}
+              </button>
+            </div>
+          )}
 
           <div className="auth-input-group" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '0.75rem', background: 'var(--paper)', padding: '0.75rem', borderRadius: '6px', border: '1px solid var(--line)' }}>
             <input

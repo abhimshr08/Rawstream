@@ -75,6 +75,37 @@ function verifyPassword(user, password) {
   return false;
 }
 
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function generateRecoveryKey() {
+  const bytes = crypto.randomBytes(12);
+  let raw = '';
+  for (let i = 0; i < 12; i += 1) {
+    raw += RECOVERY_ALPHABET[bytes[i] % RECOVERY_ALPHABET.length];
+  }
+  return `RAW-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+}
+
+function normalizeRecoveryKey(key) {
+  return typeof key === 'string' ? key.toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+}
+
+function hashRecoveryKey(key) {
+  const normalized = normalizeRecoveryKey(key);
+  const { salt, passwordHash, passwordAlgo } = hashPassword(normalized);
+  return { recoverySalt: salt, recoveryHash: passwordHash, recoveryAlgo: passwordAlgo };
+}
+
+function verifyRecoveryKey(user, key) {
+  const normalized = normalizeRecoveryKey(key);
+  if (!normalized || normalized.length < 8 || normalized.length > 64) return false;
+  if (user?.recoveryAlgo === 'scrypt' && user.recoverySalt && user.recoveryHash) {
+    const computed = crypto.scryptSync(normalized, user.recoverySalt, SCRYPT_KEYLEN).toString('hex');
+    return constantTimeEqualHex(computed, user.recoveryHash);
+  }
+  crypto.scryptSync(normalized, DUMMY_USER.salt, SCRYPT_KEYLEN);
+  return false;
+}
+
 async function withDb(env, fn) {
   let client;
   if (env.HYPERDRIVE) {
@@ -359,11 +390,16 @@ export default {
             return jsonResponse(request, { error: 'Username already exists' }, 400);
           }
           const { salt, passwordHash, passwordAlgo } = hashPassword(password);
+          const recoveryKey = generateRecoveryKey();
+          const { recoverySalt, recoveryHash, recoveryAlgo } = hashRecoveryKey(recoveryKey);
           users[cleanUsername] = {
             username: cleanUsername,
             salt,
             passwordHash,
             passwordAlgo,
+            recoverySalt,
+            recoveryHash,
+            recoveryAlgo,
             createdAt: Date.now(),
             isAdmin: false
           };
@@ -375,7 +411,7 @@ export default {
           pruneSessionsForUser(sessions, cleanUsername);
           await writeDoc(client, 'sessions.json', sessions);
 
-          return jsonResponse(request, { success: true, token, username: cleanUsername, isAdmin: false });
+          return jsonResponse(request, { success: true, token, username: cleanUsername, isAdmin: false, recoveryKey });
         });
       }
 
@@ -435,6 +471,69 @@ export default {
           const auth = await authenticateSession(client, request);
           if (!auth) return jsonResponse(request, { error: 'Unauthorized' }, 401);
           return jsonResponse(request, { username: auth.session.username, isAdmin: !!auth.session.isAdmin });
+        });
+      }
+
+      if (pathname === '/api/auth/recovery-key' && request.method === 'POST') {
+        return await withDb(env, async (client) => {
+          const auth = await authenticateSession(client, request);
+          if (!auth) return jsonResponse(request, { error: 'Unauthorized' }, 401);
+          if (auth.session.isAdmin) {
+            return jsonResponse(request, { error: 'Admin password is managed by server environment' }, 400);
+          }
+          const users = await readDoc(client, 'users.json', {});
+          const user = users[auth.session.username];
+          if (!user) return jsonResponse(request, { error: 'User not found' }, 404);
+          const recoveryKey = generateRecoveryKey();
+          Object.assign(user, hashRecoveryKey(recoveryKey));
+          users[user.username] = user;
+          await writeDoc(client, 'users.json', users);
+          return jsonResponse(request, { success: true, recoveryKey });
+        });
+      }
+
+      if (pathname === '/api/auth/reset-password' && request.method === 'POST') {
+        const { username, recoveryKey, newPassword } = await request.json().catch(() => ({}));
+        if (typeof username !== 'string' || typeof recoveryKey !== 'string' || typeof newPassword !== 'string') {
+          return jsonResponse(request, { error: 'Username, recovery key, and new password are required' }, 400);
+        }
+        const cleanUsername = username.trim();
+        if (!cleanUsername || cleanUsername.length > 64) {
+          return jsonResponse(request, { error: 'Invalid username or recovery key' }, 400);
+        }
+        if (newPassword.length < 6 || newPassword.length > 4096) {
+          return jsonResponse(request, { error: 'Password must be between 6 and 4096 characters' }, 400);
+        }
+        const adminUsername = (env.ADMIN_USERNAME || 'admin').trim();
+        if (cleanUsername.toLowerCase() === adminUsername.toLowerCase()) {
+          return jsonResponse(request, { error: 'Invalid username or recovery key' }, 403);
+        }
+
+        return await withDb(env, async (client) => {
+          const users = await readDoc(client, 'users.json', {});
+          const user = users[cleanUsername];
+          const keyOk = verifyRecoveryKey(user, recoveryKey);
+          if (!user || user.isAdmin || !keyOk) {
+            return jsonResponse(request, { error: 'Invalid username or recovery key' }, 401);
+          }
+          const upgraded = hashPassword(newPassword);
+          const nextRecoveryKey = generateRecoveryKey();
+          Object.assign(user, upgraded, hashRecoveryKey(nextRecoveryKey));
+          delete user.password;
+          users[user.username] = user;
+          await writeDoc(client, 'users.json', users);
+
+          const sessions = await readDoc(client, 'sessions.json', {});
+          for (const [tok, sess] of Object.entries(sessions)) {
+            if (sess?.username === user.username) delete sessions[tok];
+          }
+          await writeDoc(client, 'sessions.json', sessions);
+
+          return jsonResponse(request, {
+            success: true,
+            recoveryKey: nextRecoveryKey,
+            message: 'Password updated. Save your new recovery key.'
+          });
         });
       }
 

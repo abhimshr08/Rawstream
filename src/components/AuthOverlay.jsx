@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { User, Lock, Key, CheckCircle, AlertTriangle } from 'lucide-react';
+import { User, Lock, Key, CheckCircle, AlertTriangle, Copy, Check } from 'lucide-react';
 import { mockLogin, mockRegister } from '../utils/mockBackend';
 import BrandMark from './BrandMark';
 
@@ -11,12 +11,18 @@ export default function AuthOverlay({
   backendReachable = null,
   onToggleOfflineMode
 }) {
-  const [isRegister, setIsRegister] = useState(false);
+  const [authMode, setAuthMode] = useState('login'); // 'login' | 'register' | 'reset'
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
+  const [recoveryNotice, setRecoveryNotice] = useState(null); // { recoveryKey, username, token, isAdmin, isReset }
+  const [copiedKey, setCopiedKey] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  const isRegister = authMode === 'register';
+  const isReset = authMode === 'reset';
 
   if (!show) return null;
 
@@ -107,7 +113,17 @@ export default function AuthOverlay({
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        onSuccess(data.username, data.token, !!data.isAdmin);
+        if (data.recoveryKey) {
+          setRecoveryNotice({
+            recoveryKey: data.recoveryKey,
+            username: data.username,
+            token: data.token,
+            isAdmin: !!data.isAdmin,
+            isReset: false
+          });
+        } else {
+          onSuccess(data.username, data.token, !!data.isAdmin);
+        }
       } else {
         setError(data.error || 'Registration failed');
       }
@@ -119,12 +135,63 @@ export default function AuthOverlay({
     }
   };
 
-  const handleSwitchMode = () => {
-    setIsRegister(!isRegister);
-    setUsername('');
+  const handleResetSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    if (!username.trim() || !recoveryKeyInput.trim() || !password || !confirmPassword) {
+      setError('Please fill in all fields');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Passwords do not match');
+      return;
+    }
+    if (isOfflineMode) {
+      setError('Password reset is not available in Offline Demo Mode.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: username.trim(),
+          recoveryKey: recoveryKeyInput.trim(),
+          newPassword: password
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setRecoveryNotice({
+          recoveryKey: data.recoveryKey,
+          username: username.trim(),
+          isReset: true
+        });
+        setPassword('');
+        setConfirmPassword('');
+        setRecoveryKeyInput('');
+      } else {
+        setError(data.error || 'Password reset failed');
+      }
+    } catch (err) {
+      console.error('Reset fetch failed:', err);
+      setError(`Failed to connect to the backend server at ${apiBaseUrl || 'relative host'}.`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const switchAuthMode = (nextMode) => {
+    setAuthMode(nextMode);
     setPassword('');
     setConfirmPassword('');
+    setRecoveryKeyInput('');
     setError('');
+  };
+
+  const handleSwitchMode = () => {
+    switchAuthMode(isRegister ? 'login' : 'register');
   };
 
   return (
@@ -219,6 +286,95 @@ export default function AuthOverlay({
               {loading && <span className="auth-spinner" style={{ marginRight: '6px' }} />}
               <span>{loading ? 'Signing in...' : 'Sign In'}</span>
             </button>
+            <div style={{ textAlign: 'right', marginTop: '0.25rem' }}>
+              <button
+                type="button"
+                className="auth-switch-btn"
+                onClick={() => switchAuthMode('reset')}
+                style={{ fontSize: '0.8rem' }}
+              >
+                Forgot password?
+              </button>
+            </div>
+          </form>
+        ) : isReset ? (
+          <form id="reset-form" className="auth-form" onSubmit={handleResetSubmit}>
+            <div className="auth-input-group">
+              <label htmlFor="reset-username">Username</label>
+              <div className="auth-input-wrapper">
+                <span className="auth-input-icon">
+                  <User size={16} />
+                </span>
+                <input
+                  type="text"
+                  id="reset-username"
+                  placeholder="Enter your username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  required
+                  autoComplete="username"
+                />
+              </div>
+            </div>
+
+            <div className="auth-input-group">
+              <label htmlFor="reset-recovery-key">Recovery Key</label>
+              <div className="auth-input-wrapper">
+                <span className="auth-input-icon">
+                  <Key size={16} />
+                </span>
+                <input
+                  type="text"
+                  id="reset-recovery-key"
+                  placeholder="RAW-XXXX-XXXX-XXXX"
+                  value={recoveryKeyInput}
+                  onChange={(e) => setRecoveryKeyInput(e.target.value.toUpperCase())}
+                  required
+                  autoComplete="off"
+                />
+              </div>
+            </div>
+
+            <div className="auth-input-group">
+              <label htmlFor="reset-new-password">New Password</label>
+              <div className="auth-input-wrapper">
+                <span className="auth-input-icon">
+                  <Lock size={16} />
+                </span>
+                <input
+                  type="password"
+                  id="reset-new-password"
+                  placeholder="Enter new password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  autoComplete="new-password"
+                />
+              </div>
+            </div>
+
+            <div className="auth-input-group">
+              <label htmlFor="reset-confirm-password">Confirm New Password</label>
+              <div className="auth-input-wrapper">
+                <span className="auth-input-icon">
+                  <Key size={16} />
+                </span>
+                <input
+                  type="password"
+                  id="reset-confirm-password"
+                  placeholder="Confirm new password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  required
+                  autoComplete="new-password"
+                />
+              </div>
+            </div>
+
+            <button type="submit" className="auth-submit-btn" disabled={loading}>
+              {loading && <span className="auth-spinner" style={{ marginRight: '6px' }} />}
+              <span>{loading ? 'Resetting Password...' : 'Reset Password'}</span>
+            </button>
           </form>
         ) : (
           <form id="register-form" className="auth-form" onSubmit={handleRegisterSubmit}>
@@ -283,16 +439,81 @@ export default function AuthOverlay({
           </form>
         )}
 
-        <div className="auth-switch-prompt">
-          <span>{isRegister ? 'Already have an account?' : "Don't have an account yet?"}</span>
-          <button 
-            type="button" 
-            className="auth-switch-btn" 
-            onClick={handleSwitchMode}
-          >
-            {isRegister ? 'Sign In' : 'Register'}
-          </button>
-        </div>
+        {recoveryNotice ? (
+          <div className="auth-form" style={{ textAlign: 'center', gap: '0.85rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'center', color: 'var(--accent-secondary)' }}>
+              <CheckCircle size={28} />
+            </div>
+            <h3 style={{ margin: 0, fontSize: '1.1rem' }}>
+              {recoveryNotice.isReset ? 'Password Updated' : 'Save Your Recovery Key'}
+            </h3>
+            <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--muted)', lineHeight: '1.45' }}>
+              {recoveryNotice.isReset
+                ? 'Your old recovery key has been replaced. Save this new one-time key in case you forget your password later:'
+                : 'Save this one-time recovery key now. It is the only way to reset your password if you forget it:'}
+            </p>
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.5rem',
+              padding: '0.7rem 0.9rem',
+              borderRadius: '10px',
+              background: 'rgba(99, 102, 241, 0.08)',
+              border: '1px solid rgba(99, 102, 241, 0.28)',
+              fontFamily: 'monospace',
+              fontSize: '0.95rem',
+              fontWeight: 600,
+              letterSpacing: '0.04em'
+            }}>
+              <span>{recoveryNotice.recoveryKey}</span>
+              <button
+                type="button"
+                className="auth-switch-btn"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(recoveryNotice.recoveryKey);
+                    setCopiedKey(true);
+                    setTimeout(() => setCopiedKey(false), 2000);
+                  } catch { /* ignore */ }
+                }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+              >
+                {copiedKey ? <Check size={14} /> : <Copy size={14} />}
+                <span>{copiedKey ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              className="auth-submit-btn"
+              onClick={() => {
+                const notice = recoveryNotice;
+                setRecoveryNotice(null);
+                setCopiedKey(false);
+                if (notice.isReset) {
+                  switchAuthMode('login');
+                } else {
+                  onSuccess(notice.username, notice.token, notice.isAdmin);
+                }
+              }}
+            >
+              {recoveryNotice.isReset ? 'I saved it — Back to Sign In' : 'I saved it — Continue'}
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="auth-switch-prompt">
+              <span>{isRegister ? 'Already have an account?' : isReset ? 'Remembered your password?' : "Don't have an account yet?"}</span>
+              <button 
+                type="button" 
+                className="auth-switch-btn" 
+                onClick={() => switchAuthMode(isRegister || isReset ? 'login' : 'register')}
+              >
+                {isRegister || isReset ? 'Sign In' : 'Register'}
+              </button>
+            </div>
+          </>
+        )}
 
       </div>
     </div>
