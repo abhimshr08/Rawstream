@@ -367,6 +367,27 @@ export default function App() {
   const [torrentStats, setTorrentStats] = useState(null); // { name, speed, peers, progress }
   const [activeTorrentInfo, setActiveTorrentInfo] = useState(null);
   const torrentPollInterval = useRef(null);
+  const resolvedTitleSyncedRef = useRef(new Set());
+
+  const isPlaceholderTorrentTitle = (title) => {
+    const clean = String(title || '').trim().toLowerCase();
+    return !clean || clean === 'torrent stream' || clean === 'torrent file' || clean.startsWith('resolving torrent metadata');
+  };
+
+  const handleTorrentStats = useCallback((stats) => {
+    setTorrentStats(stats);
+    const resolvedName = String(stats?.name || '').trim();
+    if (!resolvedName || isPlaceholderTorrentTitle(resolvedName)) return;
+    setCurrentVideo((prev) => {
+      if (!prev || prev.service !== 'torrent' || !isPlaceholderTorrentTitle(prev.title)) return prev;
+      const updated = { ...prev, title: resolvedName };
+      if (!resolvedTitleSyncedRef.current.has(prev.id)) {
+        resolvedTitleSyncedRef.current.add(prev.id);
+        void addToHistory(updated);
+      }
+      return updated;
+    });
+  }, []);
 
   // References
   const debugLogsEndRef = useRef(null);
@@ -2146,7 +2167,7 @@ export default function App() {
               onRecoverTorrent={loadTorrent}
               googleAuth={googleAuth}
               onSyncProgress={updateHistoryProgress}
-              onTorrentStats={setTorrentStats}
+              onTorrentStats={handleTorrentStats}
               torrentInfo={activeTorrentInfo}
               torrentStats={torrentStats}
               onPlayingChange={setIsPlayerPlaying}
