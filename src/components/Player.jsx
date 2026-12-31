@@ -265,7 +265,7 @@ export default function Player({
   const isIdleStage = showPlaceholder && !hasActiveMedia && !videoError && !playerLoading;
   const showIdlePlaceholder = isIdleStage;
   const isTvBrowser = typeof navigator !== 'undefined' && (
-    /SmartTV|Tizen|WebOS|LG\sBrowser|LG\sTV|JioSphere|Jio\sSphere|JioPages|Jio\sPages|SamsungTV|SonyTV|AppleTV|Panasonic|Philips|Viera|Roku|Opera\sTV|NetCast|DuneHD|Vizio/i.test(navigator.userAgent)
+    /SmartTV|Tizen|WebOS|Web0S|LG\sBrowser|LG\sTV|JioSphere|Jio\sSphere|JioPages|Jio\sPages|SamsungTV|SonyTV|AppleTV|Panasonic|Philips|Viera|Roku|Opera\sTV|NetCast|DuneHD|Vizio|Android\sTV|BRAVIA|GoogleTV/i.test(navigator.userAgent)
   );
   
   const isStaticHost = typeof window !== 'undefined' && (
@@ -1939,16 +1939,52 @@ export default function Player({
         debounceSeekTranscoded(resumeTime);
       } else {
         const video = videoRef.current;
-        if (video) video.currentTime = resumeTime;
+        if (video) {
+          recoveryTimeRef.current = resumeTime;
+          lastExplicitSeekRef.current = { time: resumeTime, at: Date.now() };
+          tvZeroResetCountRef.current = 0;
+          video.currentTime = resumeTime;
+        }
       }
     }
     setResumeTime(0);
+  };
+
+  // Detect and recover from Smart TV <video> silently resetting currentTime to 00:00
+  const checkTvZeroReset = (video) => {
+    if (!video || isRecoveringRef.current || isTranscodedPlayback(video)) return false;
+    const displayTime = Number(video.currentTime || 0);
+    const duration = mediaDuration > 0 ? mediaDuration : video.duration;
+    if (isNaN(displayTime) || isNaN(duration) || duration <= 0) return false;
+
+    if (recoveryTimeRef.current > 20 && displayTime < 3) {
+      const sinceExplicitSeek = Date.now() - lastExplicitSeekRef.current.at;
+      if (sinceExplicitSeek > 4000 || lastExplicitSeekRef.current.time > 20) {
+        tvZeroResetCountRef.current += 1;
+        if (!isTvBrowser && tvZeroResetCountRef.current <= 1) {
+          console.warn(`[Player] Unexpected reset to ${displayTime.toFixed(1)}s from ${recoveryTimeRef.current.toFixed(1)}s — restoring position`);
+          video.currentTime = recoveryTimeRef.current;
+          return true;
+        }
+        console.warn(`[Player] Unexpected reset to 00:00 on direct MP4 — switching to server transcode at ${recoveryTimeRef.current.toFixed(1)}s`);
+        tvZeroResetCountRef.current = 0;
+        setForceServerTranscode(true);
+        return true;
+      }
+    }
+
+    if (displayTime > 3) {
+      recoveryTimeRef.current = displayTime;
+    }
+    return false;
   };
 
   // Sync playback progress
   const syncPlaybackProgress = async () => {
     const video = videoRef.current;
     if (!video || !currentVideo || !session.token) return;
+
+    if (checkTvZeroReset(video)) return;
 
     const useTranscode = isTranscodedPlayback(video);
     let displayTime = video.currentTime;
@@ -1959,30 +1995,6 @@ export default function Player({
     const duration = mediaDuration > 0 ? mediaDuration : video.duration;
 
     if (isNaN(displayTime) || isNaN(duration) || duration <= 0) return;
-
-    // Guard against Smart TV (webOS / Android TV) <video> silently resetting
-    // currentTime back to 00:00 after a forward seek on raw MP4s.
-    if (
-      recoveryTimeRef.current > 20 &&
-      displayTime < 3 &&
-      !isRecoveringRef.current &&
-      !isTranscodedPlayback(video)
-    ) {
-      const sinceExplicitSeek = Date.now() - lastExplicitSeekRef.current.at;
-      if (sinceExplicitSeek > 4000 || lastExplicitSeekRef.current.time > 20) {
-        tvZeroResetCountRef.current += 1;
-        if (tvZeroResetCountRef.current <= 2) {
-          console.warn(`[Player] Unexpected reset to ${displayTime.toFixed(1)}s from ${recoveryTimeRef.current.toFixed(1)}s — restoring position (attempt ${tvZeroResetCountRef.current})`);
-          video.currentTime = recoveryTimeRef.current;
-          return;
-        } else {
-          console.warn(`[Player] Repeated reset to 00:00 on direct MP4 — switching to server transcode at ${recoveryTimeRef.current.toFixed(1)}s`);
-          tvZeroResetCountRef.current = 0;
-          setForceServerTranscode(true);
-          return;
-        }
-      }
-    }
 
     if (!isRecoveringRef.current && displayTime > 1) {
       recoveryTimeRef.current = displayTime;
@@ -3473,12 +3485,23 @@ export default function Player({
           }}
           onSeeking={() => {
             logDebug('[Video Event] seeking');
+            const v = videoRef.current;
+            if (v && !isRecoveringRef.current && !isTranscodedPlayback(v) && v.currentTime > 20) {
+              recoveryTimeRef.current = v.currentTime;
+              lastExplicitSeekRef.current = { time: v.currentTime, at: Date.now() };
+            }
             // A fresh user seek starts a new reconnect budget; recovery seeks
             // must keep counting or a broken stream would retry forever.
             if (!isRecoveringRef.current) recoveryAttemptsRef.current = 0;
             scheduleBuffering(videoRef.current, 200);
           }}
-          onSeeked={() => { logDebug('[Video Event] seeked (isBuffering => false)'); clearBuffering(); setLoaderMessage('Buffering stream...'); }}
+          onSeeked={() => {
+            logDebug('[Video Event] seeked (isBuffering => false)');
+            clearBuffering();
+            setLoaderMessage('Buffering stream...');
+            checkTvZeroReset(videoRef.current);
+          }}
+          onTimeUpdate={() => { checkTvZeroReset(videoRef.current); }}
           onCanPlay={() => { syncMediaSnapshot(); logDebug('[Video Event] canplay'); if (!videoRef.current?.seeking) clearBuffering(); }}
           onCanPlayThrough={() => { syncMediaSnapshot(); logDebug('[Video Event] canplaythrough'); clearBuffering(); }}
           onLoadedData={() => { syncMediaSnapshot(); logDebug('[Video Event] loadeddata'); if (!videoRef.current?.seeking) clearBuffering(); }}
