@@ -390,7 +390,6 @@ export default function App() {
   const [needsTranscode, setNeedsTranscode] = useState(false);
   const [vcodec, setVcodec] = useState('');
   const [acodec, setAcodec] = useState('');
-  const [brokenMp4Index, setBrokenMp4Index] = useState(false);
   const [selectedQuality, setSelectedQuality] = useState('original');
 
   // Torrent Stats
@@ -569,7 +568,6 @@ export default function App() {
       setNeedsTranscode(false);
       setVcodec('');
       setAcodec('');
-      setBrokenMp4Index(false);
     }
     setTorrentStats(null);
     setActiveTorrentInfo(null);
@@ -1186,7 +1184,6 @@ export default function App() {
       setNeedsTranscode(false);
       setVcodec('');
       setAcodec('');
-      setBrokenMp4Index(false);
       setTorrentStats(null);
       setActiveTorrentInfo(null);
       setPlayerLoading(false);
@@ -1293,7 +1290,6 @@ export default function App() {
       let transc = false;
       let vc = '';
       let ac = '';
-      let brokenIdx = false;
 
       try {
         const probeRes = await fetchWithTunnel(appendHevcQuery(`${streamApiBaseUrl}/api/probe?url=${encodeURIComponent(streamUrl)}`));
@@ -1304,7 +1300,6 @@ export default function App() {
           transc = meta.needsTranscode || false;
           vc = meta.videoCodec || '';
           ac = meta.audioCodec || '';
-          brokenIdx = Boolean(meta.brokenMp4Index);
         } else {
           logDebug('[Probe] Failed to probe media. Using direct fallback.');
         }
@@ -1316,7 +1311,6 @@ export default function App() {
       setMediaDuration(duration);
       setVcodec(vc);
       setAcodec(ac);
-      setBrokenMp4Index(brokenIdx);
 
       let filename = 'Direct HTTP Stream';
       try {
@@ -1614,23 +1608,15 @@ export default function App() {
       const title = initialFile ? initialFile.name : initialInfo.name;
 
       if (initialInfo.files && initialInfo.files.length > 0) {
-        const cachedProbe = initialInfo.probes?.[String(initialFileIndex)];
-        if (cachedProbe && Number(cachedProbe.duration) > 0) {
-          setNeedsTranscode(!!cachedProbe.needsTranscode);
-          setMediaDuration(Number(cachedProbe.duration));
-          setVcodec(cachedProbe.videoCodec || '');
-          setAcodec(cachedProbe.audioCodec || '');
-          setBrokenMp4Index(Boolean(cachedProbe.brokenMp4Index));
-          logDebug(`[Torrent Probe] Using cached metadata: duration=${cachedProbe.duration}s, needsTranscode=${!!cachedProbe.needsTranscode}, brokenMp4Index=${Boolean(cachedProbe.brokenMp4Index)}`);
-        } else {
-          // Start with direct playback. The background probe below promotes this
-          // to a transcode only when the codecs genuinely need it.
-          setNeedsTranscode(false);
-          setMediaDuration(Number(initialInfo.duration) > 0 ? Number(initialInfo.duration) : 0);
-          setVcodec('');
-          setAcodec('aac');
-          setBrokenMp4Index(Boolean(cachedProbe?.brokenMp4Index));
-        }
+        // We already have files (e.g. uploaded .torrent file)
+        // Start with direct playback. The background probe below promotes this
+        // to a transcode only when the codecs genuinely need it. Forcing a
+        // transcode for every torrent made FFmpeg re-encode native H.264/AAC
+        // MP4s on the server and was the main cause of endless buffering.
+        setNeedsTranscode(false);
+        setMediaDuration(0);
+        setVcodec('');
+        setAcodec('aac');
 
         const videoObj = attachResumeProgress({
           id: initialInfo.infoHash,
@@ -1640,7 +1626,6 @@ export default function App() {
           rawStreamUrl: `/api/torrent/stream?infoHash=${encodeURIComponent(initialInfo.infoHash)}&fileIndex=${encodeURIComponent(initialFileIndex)}`,
           service: 'torrent',
           torrentFileIndex: initialFileIndex,
-          serverTorrentReady: true,
           timestamp: Date.now()
         }, null);
 
@@ -1649,10 +1634,6 @@ export default function App() {
         setPlayerLoaderMessage('');
         addToHistory(videoObj);
         setTorrentStats(null);
-
-        if (cachedProbe && Number(cachedProbe.duration) > 0) {
-          return;
-        }
 
         // Run probe in the background (wait for backend URL to be resolved)
         logDebug(`[Torrent Probe] Initiating background probe for index ${initialFileIndex}...`);
@@ -1688,7 +1669,6 @@ export default function App() {
             // Preserve the actual source audio codec so server transcode/HLS
             // knows when audio must be converted (e.g. ac3/eac3/dts -> aac).
             setAcodec(meta.audioCodec || '');
-            setBrokenMp4Index(Boolean(meta.brokenMp4Index));
           })
           .catch(err => {
             logDebug(`[Torrent Probe] Background probe failed: ${err.message}`);
@@ -1811,7 +1791,6 @@ export default function App() {
                 setMediaDuration(Number(cachedProbe.duration));
                 setVcodec(cachedProbe.videoCodec || '');
                 setAcodec(cachedProbe.audioCodec || '');
-                setBrokenMp4Index(Boolean(cachedProbe.brokenMp4Index));
                 logDebug(`[Torrent Probe] Using cached metadata: duration=${cachedProbe.duration}s, needsTranscode=${!!cachedProbe.needsTranscode}, vcodec=${cachedProbe.videoCodec}, acodec=${cachedProbe.audioCodec}`);
               } else {
                 // Start with direct playback; the background probe below decides
@@ -1820,7 +1799,6 @@ export default function App() {
                 setMediaDuration(Number(mergedInfo.duration) > 0 ? Number(mergedInfo.duration) : 0);
                 setVcodec('');  // empty -> server won't -c:v copy unsupported HEVC
                 setAcodec('');  // populated once probe identifies source audio codec
-                setBrokenMp4Index(Boolean(cachedProbe?.brokenMp4Index));
               }
 
               const videoObj = attachResumeProgress({
@@ -1871,7 +1849,6 @@ export default function App() {
                     setNeedsTranscode(!!meta.needsTranscode);
                     setVcodec(meta.videoCodec || '');
                     setAcodec(meta.audioCodec || '');
-                    setBrokenMp4Index(Boolean(meta.brokenMp4Index));
                   })
                   .catch(err => logDebug(`[Torrent Probe] Background probe failed: ${err.message}`));
               }
@@ -1944,7 +1921,6 @@ export default function App() {
     setMediaDuration(0);
     setVcodec('');
     setAcodec('');
-    setBrokenMp4Index(false);
 
     const directTorrentUrl = `/api/torrent/stream?infoHash=${encodeURIComponent(info.infoHash)}&fileIndex=${encodeURIComponent(file.index)}`;
     const videoObj = {
@@ -1976,7 +1952,6 @@ export default function App() {
         setNeedsTranscode(!!meta.needsTranscode);
         setVcodec(meta.videoCodec || '');
         setAcodec(meta.audioCodec || '');
-        setBrokenMp4Index(Boolean(meta.brokenMp4Index));
       })
       .catch(err => {
         logDebug(`[Torrent File Probe] Background probe failed: ${err.message}`);
@@ -2367,7 +2342,6 @@ export default function App() {
                 torrentStats={torrentStats}
                 onPlayingChange={setIsPlayerPlaying}
                 apiBaseUrl={streamApiBaseUrl}
-                brokenMp4Index={brokenMp4Index}
                 disableFx={disableFx}
               />
               {currentVideo && historyList.length > 1 && (() => {

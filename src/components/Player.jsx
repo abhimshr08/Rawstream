@@ -202,7 +202,6 @@ export default function Player({
   torrentStats = null,
   onPlayingChange,
   apiBaseUrl = '',
-  brokenMp4Index = false,
   disableFx = false
 }) {
   const videoRef = useRef(null);
@@ -2651,8 +2650,7 @@ export default function Player({
     // Automatically use native HLS (.m3u8 + .ts segments with Content-Length) for
     // transcoded/non-native torrents on iPhone/iPad.
     const iosAutoHls = isIOSDevice && (needsTranscode || forceServerTranscode) && !hlsFallbackRef.current;
-    const brokenMp4Hls = brokenMp4Index && !hlsFallbackRef.current;
-    const eligible = (hlsEnabled || iosAutoHls || brokenMp4Hls) && !useEmbed && !!currentVideo && isTorrentVideo && torrentPlayerMode === 'server';
+    const eligible = (hlsEnabled || iosAutoHls) && !useEmbed && !!currentVideo && isTorrentVideo && torrentPlayerMode === 'server';
 
     if (!eligible) {
       if (hlsRef.current) {
@@ -2825,7 +2823,7 @@ export default function Player({
       }
       hlsActiveRef.current = false;
     };
-  }, [currentVideo, torrentPlayerMode, hlsEnabled, needsTranscode, forceServerTranscode, useEmbed, mediaDuration, vcodec, acodec, apiBaseUrl, brokenMp4Index]);
+  }, [currentVideo, torrentPlayerMode, hlsEnabled, needsTranscode, forceServerTranscode, useEmbed, mediaDuration, vcodec, acodec, apiBaseUrl]);
 
   // Watch currentVideo and other playback parameters changes to load/reload source
   useEffect(() => {
@@ -2940,8 +2938,7 @@ export default function Player({
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
     );
     const iosAutoHlsProg = isIOSProg && (needsTranscode || forceServerTranscode) && !hlsFallbackRef.current;
-    const brokenMp4HlsProg = brokenMp4Index && !hlsFallbackRef.current;
-    if ((hlsEnabled || iosAutoHlsProg || brokenMp4HlsProg || hlsActiveRef.current) && isTorrent && torrentPlayerMode === 'server' && !useEmbed) {
+    if ((hlsEnabled || iosAutoHlsProg || hlsActiveRef.current) && isTorrent && torrentPlayerMode === 'server' && !useEmbed) {
       logDebug('[Player useEffect] Source setup delegated to the HLS effect.');
       return;
     }
@@ -3170,7 +3167,7 @@ export default function Player({
       clearServerTorrentWatchdog();
       clearBuffering();
     };
-  }, [currentVideo, torrentPlayerMode, needsTranscode, forceServerTranscode, selectedQuality, vcodec, acodec, useEmbed, hlsEnabled, torrentReady, brokenMp4Index]);
+  }, [currentVideo, torrentPlayerMode, needsTranscode, forceServerTranscode, selectedQuality, vcodec, acodec, useEmbed, hlsEnabled, torrentReady]);
 
   // Clean up timers on unmount
   useEffect(() => {
