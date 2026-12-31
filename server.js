@@ -248,6 +248,44 @@ function syncUploadThrottle() {
   torrentClient.throttleUpload(hasActiveDownload ? DEFAULT_ACTIVE_UPLOAD_LIMIT : DEFAULT_IDLE_UPLOAD_LIMIT);
 }
 
+let wakeLockProc = null;
+let wakeLockReleaseTimer = null;
+
+function syncStreamWakeLock() {
+  if (process.platform !== 'darwin') return;
+  const hasActiveStream = [...activeTorrents.values()].some(
+    (e) => e?.torrent && !e.torrent.destroyed && (e.torrent._activeStreamCount || 0) > 0
+  );
+  const hasActiveTranscode = [...activeTranscodes.values()].some((s) => s && !s.destroyed);
+  const activeNow = hasActiveStream || hasActiveTranscode;
+
+  if (activeNow) {
+    if (wakeLockReleaseTimer) {
+      clearTimeout(wakeLockReleaseTimer);
+      wakeLockReleaseTimer = null;
+    }
+    if (!wakeLockProc) {
+      try {
+        wakeLockProc = spawn('/usr/bin/caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore' });
+        wakeLockProc.on('error', () => { wakeLockProc = null; });
+        wakeLockProc.on('exit', () => { wakeLockProc = null; });
+        if (typeof wakeLockProc.unref === 'function') wakeLockProc.unref();
+      } catch (e) {
+        wakeLockProc = null;
+      }
+    }
+  } else if (wakeLockProc && !wakeLockReleaseTimer) {
+    wakeLockReleaseTimer = setTimeout(() => {
+      wakeLockReleaseTimer = null;
+      if (wakeLockProc) {
+        try { wakeLockProc.kill('SIGTERM'); } catch (e) {}
+        wakeLockProc = null;
+      }
+    }, 60000);
+    if (typeof wakeLockReleaseTimer.unref === 'function') wakeLockReleaseTimer.unref();
+  }
+}
+
 async function getTorrentClient() {
   if (!torrentClient) {
     torrentClient = new WebTorrent({
@@ -687,6 +725,7 @@ const idleTorrentSweepTimer = setInterval(() => {
       t.destroy({ destroyStore: false });
     } catch (e) { /* ignore */ }
   }
+  syncStreamWakeLock();
 }, 60 * 1000);
 if (typeof idleTorrentSweepTimer.unref === 'function') idleTorrentSweepTimer.unref();
 
@@ -3653,18 +3692,22 @@ app.get('/api/torrent/stream', async (req, res) => {
       streamCountHeld = true;
       if (typeof torrent.setMaxListeners === 'function') torrent.setMaxListeners(60);
       syncUploadThrottle();
+      syncStreamWakeLock();
       focusActiveTorrent(torrent);
       ensureFocusTimer(torrent);
     }
     const releaseStreamCount = () => {
       if (!streamCountHeld) return;
       streamCountHeld = false;
+      const curEntry = activeTorrents.get(hash);
+      if (curEntry) curEntry.lastAccessed = Date.now();
       torrent._activeStreamCount = Math.max(0, (torrent._activeStreamCount || 1) - 1);
       if (torrent._activeStreamCount === 0 && torrent._focusTimer) {
         clearInterval(torrent._focusTimer);
         torrent._focusTimer = null;
       }
       syncUploadThrottle();
+      syncStreamWakeLock();
     };
     res.once('finish', releaseStreamCount);
     res.once('close', releaseStreamCount);
@@ -4010,6 +4053,7 @@ app.get('/api/torrent/stream', async (req, res) => {
       }, 25000);
     }
 
+    let lastTouchAt = Date.now();
     stream.on('data', (chunk) => {
       if (timedOut) return;
       if (bytesRead === 0) {
@@ -4017,6 +4061,12 @@ app.get('/api/torrent/stream', async (req, res) => {
         flushStreamHeaders();
       }
       bytesRead += chunk.length;
+      const nowTouch = Date.now();
+      if (nowTouch - lastTouchAt >= 30000) {
+        lastTouchAt = nowTouch;
+        const curEntry = activeTorrents.get(hash);
+        if (curEntry) curEntry.lastAccessed = nowTouch;
+      }
       const absPos = absStart + bytesRead;
       const curPiece = Math.floor(absPos / pieceLength);
       const nextEnd = Math.min(servedEndPiece, Math.floor((absPos + lookaheadBytes) / pieceLength));
