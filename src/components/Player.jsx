@@ -265,7 +265,7 @@ export default function Player({
   const isIdleStage = showPlaceholder && !hasActiveMedia && !videoError && !playerLoading;
   const showIdlePlaceholder = isIdleStage;
   const isTvBrowser = typeof navigator !== 'undefined' && (
-    /SmartTV|Tizen|WebOS|Web0S|LG\sBrowser|LG\sTV|JioSphere|Jio\sSphere|JioPages|Jio\sPages|SamsungTV|SonyTV|AppleTV|Panasonic|Philips|Viera|Roku|Opera\sTV|NetCast|DuneHD|Vizio|Android\sTV|BRAVIA|GoogleTV/i.test(navigator.userAgent)
+    /SmartTV|Tizen|WebOS|Web0S|LG\sBrowser|LG\sTV|JioSphere|Jio\sSphere|JioPages|Jio\sPages|SamsungTV|SonyTV|AppleTV|Panasonic|Philips|Viera|Roku|Opera\sTV|NetCast|Colt\/|DuneHD|Vizio|Android\sTV|BRAVIA|GoogleTV|AFT[A-Z0-9]|SHIELD/i.test(navigator.userAgent)
   );
   
   const isStaticHost = typeof window !== 'undefined' && (
@@ -845,6 +845,7 @@ export default function Player({
         case 'FastForward':
           if (!video || (!activeVideo && !video.currentSrc)) return;
           e.preventDefault();
+          e.stopPropagation();
           if (skipRef.current) skipRef.current(e.key === 'ArrowRight' ? 10 : 30);
           break;
         case 'ArrowLeft':
@@ -852,14 +853,41 @@ export default function Player({
         case 'Rewind':
           if (!video || (!activeVideo && !video.currentSrc)) return;
           e.preventDefault();
+          e.stopPropagation();
           if (skipRef.current) skipRef.current(e.key === 'ArrowLeft' ? -10 : -30);
           break;
         case 'MediaPlayPause':
           if (!video || (!activeVideo && !video.currentSrc)) return;
           e.preventDefault();
+          e.stopPropagation();
           if (video.paused) video.play().catch(() => {});
           else video.pause();
           break;
+        case 'Unidentified': {
+          // LG webOS/NetCast and Android TV remotes sometimes fire numeric keyCodes with key='Unidentified'.
+          const kc = e.keyCode || e.which;
+          if (!video || (!activeVideo && !video.currentSrc)) return;
+          if (kc === 415 || kc === 179) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (kc === 415) video.play().catch(() => {});
+            else if (video.paused) video.play().catch(() => {});
+            else video.pause();
+          } else if (kc === 19 || kc === 413) {
+            e.preventDefault();
+            e.stopPropagation();
+            video.pause();
+          } else if (kc === 417 || kc === 90 || kc === 228) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (skipRef.current) skipRef.current(kc === 417 ? 30 : 10);
+          } else if (kc === 412 || kc === 89 || kc === 227) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (skipRef.current) skipRef.current(kc === 412 ? -30 : -10);
+          }
+          break;
+        }
         case 'ArrowUp':
           if (!video || (!activeVideo && !video.currentSrc)) return;
           e.preventDefault();
@@ -991,6 +1019,8 @@ export default function Player({
   const lastVideoIdRef = useRef(null);
   const lastExplicitSeekRef = useRef({ time: 0, at: 0 });
   const tvZeroResetCountRef = useRef(0);
+  const endedAtRef = useRef(0);
+  const loadedSourceKeyRef = useRef('');
   const lastStreamUrlRef = useRef(null);
   const lastNeedsTranscodeRef = useRef(needsTranscode);
   const lastQualityRef = useRef(selectedQuality);
@@ -1128,10 +1158,12 @@ export default function Player({
     // the next account without the source-loading effect short-circuiting.
     lastVideoIdRef.current = null;
     lastStreamUrlRef.current = null;
+    loadedSourceKeyRef.current = '';
     lastEffectiveTranscodeRef.current = false;
     wasTorrentReadyRef.current = false;
     recoveryAttemptsRef.current = 0;
     recoveryTimeRef.current = 0;
+    endedAtRef.current = 0;
     isRecoveringRef.current = false;
 
     setAttachedMediaSrc('');
@@ -1187,6 +1219,8 @@ export default function Player({
         video.play().catch((err) => logDebug(`[HLS Recovery] play blocked: ${err.message}`));
       } catch (e) { /* ignore */ }
       recoveryTimeRef.current = 0;
+      endedAtRef.current = 0;
+      loadedSourceKeyRef.current = '';
       isRecoveringRef.current = false;
       setIsBuffering(false);
       setLoaderMessage('Buffering stream...');
@@ -1719,8 +1753,10 @@ export default function Player({
         ? (transcodeStartTime + video.currentTime)
         : (video.currentTime > 0 ? video.currentTime : (recoveryTimeRef.current || 0));
       const rawTarget = Math.max(0, currentTime + seconds);
-      const seekTime = duration > 0 ? Math.min(duration, rawTarget) : rawTarget;
+      const maxSeek = duration > 10 ? duration - 1 : duration;
+      const seekTime = duration > 0 ? Math.min(maxSeek, rawTarget) : rawTarget;
 
+      endedAtRef.current = 0;
       recoveryTimeRef.current = seekTime;
       lastExplicitSeekRef.current = { time: seekTime, at: Date.now() };
       tvZeroResetCountRef.current = 0;
@@ -1763,11 +1799,17 @@ export default function Player({
     if (!video || !currentVideo) return;
 
     const quality = qualityOverride || selectedQuality;
+    endedAtRef.current = 0;
+    // Clamp below total duration so FFmpeg never spawns with -ss equal to EOF
+    // and exits immediately with a 0.5s trailing fragment.
+    const clampedSeconds = !Number.isFinite(seconds)
+      ? 0
+      : (mediaDuration > 10 ? Math.min(seconds, Math.max(0, mediaDuration - 5)) : seconds);
     // Quantize to whole seconds so seeking back to the same position reuses
     // the transcode the server already produced instead of spawning FFmpeg
     // again (the cache key includes the exact start value).
-    const seekStart = Math.max(0, Math.floor(seconds));
-    logDebug(`[Transcode] Seeking to: ${formatTime(seconds)} (start ${seekStart}) at quality ${quality}`);
+    const seekStart = Math.max(0, Math.floor(clampedSeconds));
+    logDebug(`[Transcode] Seeking to: ${formatTime(clampedSeconds)} (start ${seekStart}) at quality ${quality}`);
     setIsBuffering(true);
     setLoaderMessage('Seeking transcoded stream...');
     // Coalesce rapid seeks: if a load/seek is in flight, remember the latest target
@@ -1950,30 +1992,61 @@ export default function Player({
     setResumeTime(0);
   };
 
+  const isSafeTrackablePosition = (pos, duration) => {
+    if (!Number.isFinite(pos) || pos <= 3) return false;
+    if (!Number.isFinite(duration) || duration <= 0) return true;
+    const prev = recoveryTimeRef.current;
+    const recentExplicitSeek = Date.now() - lastExplicitSeekRef.current.at < 4500 &&
+      lastExplicitSeekRef.current.time >= duration - 15;
+    // Reject bogus mid-playback jumps straight to duration/EOF (common when a TV
+    // hardware pipeline hits end-of-chunk on a byte-ranged MP4).
+    if (duration > 60 && pos >= duration - 10 && !recentExplicitSeek) {
+      if (prev > 20 && prev < duration - 60) return false;
+      return false;
+    }
+    return true;
+  };
+
   // Detect and recover from Smart TV <video> silently resetting currentTime to 00:00
   const checkTvZeroReset = (video) => {
     if (!video || isRecoveringRef.current || isTranscodedPlayback(video)) return false;
+    if (video.ended || Date.now() - endedAtRef.current < 5000) return false;
     const displayTime = Number(video.currentTime || 0);
-    const duration = mediaDuration > 0 ? mediaDuration : video.duration;
+    const duration = mediaDuration > 0 ? mediaDuration : (isFinite(video.duration) ? video.duration : 0);
     if (isNaN(displayTime) || isNaN(duration) || duration <= 0) return false;
 
-    if (recoveryTimeRef.current > 20 && displayTime < 3) {
-      const sinceExplicitSeek = Date.now() - lastExplicitSeekRef.current.at;
+    const prev = recoveryTimeRef.current;
+    const sinceExplicitSeek = Date.now() - lastExplicitSeekRef.current.at;
+
+    // Catch premature jump straight to EOF (`duration`) during mid-movie playback.
+    if (duration > 60 && displayTime >= duration - 10 && prev > 20 && prev < duration - 60 && (sinceExplicitSeek > 4500 || lastExplicitSeekRef.current.time < duration - 15)) {
+      logDebug(`[Player] Premature jump to EOF (${displayTime.toFixed(1)}s) from ${prev.toFixed(1)}s — recovering position.`);
+      tvZeroResetCountRef.current += 1;
+      if (!isTvBrowser && tvZeroResetCountRef.current <= 1) {
+        video.currentTime = prev;
+        return true;
+      }
+      tvZeroResetCountRef.current = 0;
+      setForceServerTranscode(true);
+      return true;
+    }
+
+    if (prev > 20 && (duration <= 0 || prev < duration - 15) && displayTime < 3) {
       if (sinceExplicitSeek > 4000 || lastExplicitSeekRef.current.time > 20) {
         tvZeroResetCountRef.current += 1;
         if (!isTvBrowser && tvZeroResetCountRef.current <= 1) {
-          console.warn(`[Player] Unexpected reset to ${displayTime.toFixed(1)}s from ${recoveryTimeRef.current.toFixed(1)}s — restoring position`);
-          video.currentTime = recoveryTimeRef.current;
+          logDebug(`[Player] Unexpected reset to ${displayTime.toFixed(1)}s from ${prev.toFixed(1)}s — restoring position`);
+          video.currentTime = prev;
           return true;
         }
-        console.warn(`[Player] Unexpected reset to 00:00 on direct MP4 — switching to server transcode at ${recoveryTimeRef.current.toFixed(1)}s`);
+        logDebug(`[Player] Unexpected reset to 00:00 on direct MP4 — switching to server transcode at ${prev.toFixed(1)}s`);
         tvZeroResetCountRef.current = 0;
         setForceServerTranscode(true);
         return true;
       }
     }
 
-    if (displayTime > 3) {
+    if (isSafeTrackablePosition(displayTime, duration)) {
       recoveryTimeRef.current = displayTime;
     }
     return false;
@@ -1996,13 +2069,21 @@ export default function Player({
 
     if (isNaN(displayTime) || isNaN(duration) || duration <= 0) return;
 
-    if (!isRecoveringRef.current && displayTime > 1) {
-      recoveryTimeRef.current = displayTime;
+    const clampedDisplayTime = Math.min(displayTime, duration);
+    const prev = recoveryTimeRef.current;
+    const sinceExplicitSeek = Date.now() - lastExplicitSeekRef.current.at;
+    // Never overwrite watch history with a bogus EOF jump or >duration FFmpeg tail.
+    if (!useTranscode && duration > 60 && clampedDisplayTime >= duration - 10 && prev > 20 && prev < duration - 60 && sinceExplicitSeek > 4500) {
+      return;
+    }
+
+    if (!isRecoveringRef.current && isSafeTrackablePosition(clampedDisplayTime, duration)) {
+      recoveryTimeRef.current = clampedDisplayTime;
     }
 
     try {
       if (onSyncProgress) {
-        onSyncProgress(currentVideo.id, displayTime, duration);
+        onSyncProgress(currentVideo.id, clampedDisplayTime, duration);
       }
     } catch (e) {
       console.error('Failed to sync progress:', e);
@@ -2125,8 +2206,31 @@ export default function Player({
   };
 
   const handleEnded = () => {
-    handlePause();
     const video = videoRef.current;
+    const duration = mediaDuration > 0 ? mediaDuration : (isFinite(video?.duration) ? video.duration : 0);
+    const lastPos = Number(recoveryTimeRef.current || 0);
+    const wasPrematureMidMovie =
+      isTorrent &&
+      !isTranscodedPlayback(video) &&
+      duration > 60 &&
+      lastPos > 20 &&
+      lastPos < duration - 45;
+
+    if (wasPrematureMidMovie) {
+      logDebug(`[Playback] Premature ended event mid-movie (pos=${lastPos.toFixed(1)}s / duration=${duration.toFixed(1)}s) — recovering instead of ending.`);
+      endedAtRef.current = Date.now();
+      if (isTvBrowser) {
+        setForceServerTranscode(true);
+      } else {
+        recoverTorrentPlayback(lastPos, 'Stream ended prematurely mid-playback.');
+      }
+      return;
+    }
+
+    endedAtRef.current = Date.now();
+    handlePause();
+    recoveryTimeRef.current = 0;
+    tvZeroResetCountRef.current = 0;
     if (video) video.currentTime = 0;
   };
 
@@ -2185,7 +2289,11 @@ export default function Player({
       !forceServerTranscode &&
       shouldPromoteTranscode
     ) {
-      const resumePos = Number.isFinite(video.currentTime) && video.currentTime > 1 ? video.currentTime : 0;
+      const dur = mediaDuration > 0 ? mediaDuration : (isFinite(video.duration) ? video.duration : 0);
+      const rawPos = Number.isFinite(video.currentTime) && video.currentTime > 1 ? video.currentTime : 0;
+      const useStoredPos = recoveryTimeRef.current > 20 && (dur <= 0 || recoveryTimeRef.current < dur - 15) &&
+        (rawPos <= 3 || (dur > 60 && rawPos >= dur - 10 && recoveryTimeRef.current < dur - 45));
+      const resumePos = useStoredPos ? recoveryTimeRef.current : rawPos;
       if (resumePos > 0) recoveryTimeRef.current = resumePos;
       logDebug(`[Playback] MEDIA_ERR_${video.error.code === 3 ? 'DECODE' : 'SRC_NOT_SUPPORTED'} on direct torrent stream at ${formatTime(resumePos)} — promoting to server transcode.`);
       setForceServerTranscode(true);
@@ -2751,6 +2859,8 @@ export default function Player({
       resumePromptedKeyRef.current = null;
       recoveryAttemptsRef.current = 0;
       recoveryTimeRef.current = 0;
+      endedAtRef.current = 0;
+      loadedSourceKeyRef.current = '';
       isRecoveringRef.current = false;
       clearTorrentRecoveryRetry();
       wasTorrentReadyRef.current = false;
@@ -2762,11 +2872,13 @@ export default function Player({
     }
 
     // Detect when torrent just became ready so we force a source setup even
-    // when no other dependency changed (e.g. probe still pending).
+    // when no other dependency changed (e.g. probe still pending). Skip if we
+    // already loaded this exact source immediately via serverTorrentReady.
+    const currentSourceKey = `${currentVideo.id}:${currentVideo.torrentFileIndex || 0}:${effectiveNeedsTranscode ? 'tx' : 'raw'}:${selectedQuality}:${currentVideo.streamUrl}`;
     const isServerTorrentEffect =
       currentVideo?.service === 'torrent' && torrentPlayerMode === 'server';
     const justBecameTorrentReady =
-      isServerTorrentEffect && torrentReady && !wasTorrentReadyRef.current;
+      isServerTorrentEffect && torrentReady && !wasTorrentReadyRef.current && loadedSourceKeyRef.current !== currentSourceKey;
     wasTorrentReadyRef.current = torrentReady;
     if (!isSameVideo || streamUrlChanged) {
       sourceLoadStartedAtRef.current = Date.now();
@@ -2944,6 +3056,7 @@ export default function Player({
       
       logDebug(`[Player useEffect] Setting video.src to: ${initialSrc}`);
       const resolvedVideoSrc = initialSrc.startsWith('http://') || initialSrc.startsWith('https://') ? initialSrc : `${apiBaseUrl}${initialSrc}`;
+      loadedSourceKeyRef.current = currentSourceKey;
       video.src = resolvedVideoSrc;
       video.load();
       setIsBuffering(true);
@@ -3486,7 +3599,8 @@ export default function Player({
           onSeeking={() => {
             logDebug('[Video Event] seeking');
             const v = videoRef.current;
-            if (v && !isRecoveringRef.current && !isTranscodedPlayback(v) && v.currentTime > 20) {
+            const dur = mediaDuration > 0 ? mediaDuration : (v && isFinite(v.duration) ? v.duration : 0);
+            if (v && !isRecoveringRef.current && !isTranscodedPlayback(v) && v.currentTime > 20 && isSafeTrackablePosition(v.currentTime, dur)) {
               recoveryTimeRef.current = v.currentTime;
               lastExplicitSeekRef.current = { time: v.currentTime, at: Date.now() };
             }
@@ -3561,6 +3675,12 @@ export default function Player({
           transcodeStartTime={transcodeStartTime}
           seekGDriveStream={debounceSeekGDrive}
           seekTranscodedStream={debounceSeekTranscoded}
+          onDirectSeek={(t) => {
+            endedAtRef.current = 0;
+            recoveryTimeRef.current = t;
+            lastExplicitSeekRef.current = { time: t, at: Date.now() };
+            tvZeroResetCountRef.current = 0;
+          }}
           isDraggingProgressRef={isDraggingProgressRef}
           addToast={addToast}
           formatTime={formatTime}

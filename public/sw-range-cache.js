@@ -10,7 +10,7 @@
  *   so the UI can visualize which portions of the video are cached.
  */
 
-const CACHE_NAME = 'torrent-range-cache-v4';
+const CACHE_NAME = 'torrent-range-cache-v5';
 const MAX_CACHE_SIZE_BYTES = 512 * 1024 * 1024; // 512 MB max cache per torrent
 
 // In-memory tracking of cached byte ranges per torrent stream key
@@ -148,8 +148,10 @@ function addCachedRange(streamKey, start, end) {
 
 self.addEventListener('fetch', (event) => {
   // Never intercept video Range requests on iOS WebKit (Safari / CriOS / FxiOS)
+  // or Smart TV browsers (LG webOS/NetCast, Tizen, Android TV), where cloning
+  // multi-MB/uncapped 206 responses into Cache Storage breaks hardware seeking.
   const ua = (self.navigator && self.navigator.userAgent) || '';
-  if (/iPhone|iPad|iPod/i.test(ua)) return;
+  if (/iPhone|iPad|iPod|SmartTV|Tizen|WebOS|Web0S|LG\sBrowser|LG\sTV|NetCast|Colt\/|JioSphere|Jio\sSphere|JioPages|Jio\sPages|SamsungTV|SonyTV|AppleTV|Panasonic|Philips|Viera|Roku|Opera\sTV|DuneHD|Vizio|Android\sTV|BRAVIA|GoogleTV|AFT[A-Z0-9]|SHIELD/i.test(ua)) return;
 
   const url = event.request.url;
   const streamInfo = parseTorrentStreamUrl(url);
@@ -223,11 +225,11 @@ async function handleRangeRequest(request, streamInfo, rangeHeader) {
           const end = parseInt(crMatch[2], 10);
           totalSize = crMatch[3] !== '*' ? parseInt(crMatch[3], 10) : null;
 
-          // Check cache budget - don't cache if we've exceeded the max
+          // Check cache budget - don't cache huge/uncapped ranges or exceed the max
           const currentCachedBytes = cachedBytesMap.get(streamKey) || 0;
           const chunkSize = end - start + 1;
 
-          if (cache && currentCachedBytes + chunkSize <= MAX_CACHE_SIZE_BYTES) {
+          if (cache && chunkSize <= 16 * 1024 * 1024 && currentCachedBytes + chunkSize <= MAX_CACHE_SIZE_BYTES) {
             // Clone the response to cache it (response body can only be read once)
             const responseClone = response.clone();
 

@@ -3704,7 +3704,11 @@ app.get('/api/torrent/stream', async (req, res) => {
     // continuous stream, so they keep the full range but get a bounded sliding
     // download window instead.
     const clientUa = String(req.headers['user-agent'] || '');
-    const isMobileClient = /iPhone|iPad|iPod|CriOS|FxiOS|Android|Mobile|AppleCoreMedia/i.test(clientUa);
+    const isTvClient = /Web0S|WebOS|SmartTV|NetCast|Tizen|Colt\/|Android\sTV|BRAVIA|GoogleTV|JioSphere|JioPages|AFT[A-Z0-9]|SHIELD/i.test(clientUa);
+    const isMobileClient = !isTvClient && /iPhone|iPad|iPod|CriOS|FxiOS|Android|Mobile|AppleCoreMedia/i.test(clientUa);
+    // Disable Node's 5-minute requestTimeout on long-lived media streams.
+    if (typeof req.setTimeout === 'function') req.setTimeout(0);
+    if (typeof res.setTimeout === 'function') res.setTimeout(0);
     // Keep initial moov/head probes compact on mobile tunnels while giving sequential playback/seeks 8MB to avoid per-3MB TTFB roundtrips.
     const MAX_BROWSER_CHUNK = 8 * 1024 * 1024;
     const MAX_MOBILE_PROBE_CHUNK = 4 * 1024 * 1024;
@@ -3795,26 +3799,33 @@ app.get('/api/torrent/stream', async (req, res) => {
       const isOpenInitial = start === 0 && isFullOpenRange;
       const layout = torrent._rsMp4Layout;
       const probeCutoff = layout?.faststart && layout?.moovEnd > 0 ? layout.moovEnd : 4 * 1024 * 1024;
-      const isTvClient = /Web0S|WebOS|SmartTV|NetCast|Tizen|Android TV/i.test(String(req.headers['user-agent'] || ''));
-      let chunkCap = (isMobileClient && start > 0 && start < probeCutoff)
-        ? MAX_MOBILE_PROBE_CHUNK
-        : (isTvClient && start > 0 ? 24 * 1024 * 1024 : MAX_BROWSER_CHUNK);
-      if (isOpenInitial && moovEndPiece != null) {
-        chunkCap = 512 * 1024;
-      } else if (isOpenInitial) {
-        if (layout?.faststart && layout?.moovEnd > 0) {
-          // Send full moov atom + short lead-in so large moov headers (e.g. 8.9MB) are not truncated.
-          chunkCap = Math.min(12 * 1024 * 1024, Math.max(2 * 1024 * 1024, layout.moovEnd + 256 * 1024));
-        } else {
-          chunkCap = MAX_INITIAL_BROWSER_CHUNK;
+      // Smart TV hardware media pipelines (LG NetCast/webOS, Tizen, Android TV)
+      // often treat a capped 206 EOF on an open-ended `bytes=X-` request as
+      // premature End-of-Stream or seek failure. Stream open-ended TV requests
+      // continuously using a sliding WebTorrent window, capping only non-faststart
+      // initial `bytes=0-` so they can jump straight to the trailing moov atom.
+      const keepUncappedTvStream = isTvClient && !isProbe && isFullOpenRange && (!isOpenInitial || moovEndPiece == null);
+      if (!keepUncappedTvStream) {
+        let chunkCap = (isMobileClient && start > 0 && start < probeCutoff)
+          ? MAX_MOBILE_PROBE_CHUNK
+          : (isTvClient && start > 0 ? 24 * 1024 * 1024 : MAX_BROWSER_CHUNK);
+        if (isOpenInitial && moovEndPiece != null) {
+          chunkCap = 512 * 1024;
+        } else if (isOpenInitial) {
+          if (layout?.faststart && layout?.moovEnd > 0) {
+            // Send full moov atom + short lead-in so large moov headers (e.g. 8.9MB) are not truncated.
+            chunkCap = Math.min(12 * 1024 * 1024, Math.max(2 * 1024 * 1024, layout.moovEnd + 256 * 1024));
+          } else {
+            chunkCap = MAX_INITIAL_BROWSER_CHUNK;
+          }
+        } else if (isFullOpenRange && layout?.faststart && layout?.moovEnd > start && start < 256 * 1024) {
+          // Bound secondary near-0 moov reads (e.g. bytes=534- or 4096-) cleanly to moov remainder.
+          chunkCap = Math.min(12 * 1024 * 1024, Math.max(MAX_MOBILE_PROBE_CHUNK, (layout.moovEnd - start) + 128 * 1024));
         }
-      } else if (isFullOpenRange && layout?.faststart && layout?.moovEnd > start && start < 256 * 1024) {
-        // Bound secondary near-0 moov reads (e.g. bytes=534- or 4096-) cleanly to moov remainder.
-        chunkCap = Math.min(12 * 1024 * 1024, Math.max(MAX_MOBILE_PROBE_CHUNK, (layout.moovEnd - start) + 128 * 1024));
-      }
-      const wantsWholeRest = !explicitEnd || (requestedEnd - start + 1) > chunkCap;
-      if (wantsWholeRest) {
-        servedEnd = Math.min(requestedEnd, start + chunkCap - 1);
+        const wantsWholeRest = !explicitEnd || (requestedEnd - start + 1) > chunkCap;
+        if (wantsWholeRest) {
+          servedEnd = Math.min(requestedEnd, start + chunkCap - 1);
+        }
       }
     }
 
@@ -3851,7 +3862,7 @@ app.get('/api/torrent/stream', async (req, res) => {
     // Create the read stream FIRST and drop FileIterator's whole-file selection
     // when using a bounded window, BEFORE applying our high-priority playback
     // window. Otherwise torrent._deselect() wipes out the pieces we just selected!
-    const useBoundedWindow = isFfmpeg;
+    const useBoundedWindow = isFfmpeg || (isTvClient && servedEnd === requestedEnd && (servedEnd - start + 1) > 32 * 1024 * 1024);
     const stream = file.createReadStream({ start, end: servedEnd });
 
     if (useBoundedWindow) {
@@ -4022,6 +4033,9 @@ app.get('/api/torrent/stream', async (req, res) => {
         if (nextStart > windowStart) {
           torrent.deselect(windowStart, nextStart - 1);
           windowStart = nextStart;
+        }
+        if (!isProbe && torrent._activeRangeMap) {
+          torrent._activeRangeMap.set(reqRangeId, { from: windowStart, to: windowEnd });
         }
       } catch (err) { /* ignore selection races */ }
     });
@@ -5279,9 +5293,12 @@ app.get('/{*path}', (_req, res) => res.sendFile(path.join(distPath, 'index.html'
 initTools().then(() => {
   cleanCacheDir();
   cleanWebTorrentTempDir();
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`\n🚀 RawStream running at http://localhost:${PORT}\n`);
   });
+  httpServer.requestTimeout = 0;
+  httpServer.keepAliveTimeout = 65000;
+  httpServer.headersTimeout = 66000;
 
   // Start HTTPS on port 3443 using Tailscale certs (bypasses tailscale serve)
   const certPath = path.join(CERTS_DIR, 'abhisheks-macbook-air.tail01d1f3.ts.net.crt');
@@ -5292,7 +5309,11 @@ initTools().then(() => {
         key: fs.readFileSync(keyPath),
         cert: fs.readFileSync(certPath),
       };
-      https.createServer(httpsOptions, app).listen(HTTPS_PORT, '0.0.0.0', () => {
+      const httpsServer = https.createServer(httpsOptions, app);
+      httpsServer.requestTimeout = 0;
+      httpsServer.keepAliveTimeout = 65000;
+      httpsServer.headersTimeout = 66000;
+      httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
         console.log(`\n🔒 RawStream HTTPS running at https://localhost:${HTTPS_PORT} (Tailscale cert)\n`);
       });
     } catch (err) {

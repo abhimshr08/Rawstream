@@ -38,7 +38,8 @@
         const ua = navigator.userAgent || '';
         const isIOS = /iPhone|iPad|iPod/i.test(ua)
           || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-        if (isIOS) {
+        const isTv = /SmartTV|Tizen|WebOS|Web0S|LG\sBrowser|LG\sTV|NetCast|Colt\/|JioSphere|Jio\sSphere|JioPages|Jio\sPages|SamsungTV|SonyTV|AppleTV|Panasonic|Philips|Viera|Roku|Opera\sTV|DuneHD|Vizio|Android\sTV|BRAVIA|GoogleTV|AFT[A-Z0-9]|SHIELD/i.test(ua);
+        if (isIOS || isTv) {
           const hadController = Boolean(navigator.serviceWorker.controller);
           navigator.serviceWorker.getRegistrations()
             .then((regs) => {

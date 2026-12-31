@@ -25,6 +25,7 @@ export default function Controls({
   transcodeStartTime,
   seekGDriveStream,
   seekTranscodedStream,
+  onDirectSeek,
   isDraggingProgressRef,
   addToast,
   formatTime,
@@ -162,6 +163,7 @@ export default function Controls({
       // a growing fragmented-MP4 transcode, so always use the transcode path.
       seekTranscodedStream(seekTime);
     } else {
+      if (onDirectSeek) onDirectSeek(seekTime);
       if (video) video.currentTime = seekTime;
     }
   };
