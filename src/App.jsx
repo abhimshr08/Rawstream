@@ -1614,16 +1614,23 @@ export default function App() {
       const title = initialFile ? initialFile.name : initialInfo.name;
 
       if (initialInfo.files && initialInfo.files.length > 0) {
-        // We already have files (e.g. uploaded .torrent file)
-        // Start with direct playback. The background probe below promotes this
-        // to a transcode only when the codecs genuinely need it. Forcing a
-        // transcode for every torrent made FFmpeg re-encode native H.264/AAC
-        // MP4s on the server and was the main cause of endless buffering.
-        setNeedsTranscode(false);
-        setMediaDuration(0);
-        setVcodec('');
-        setAcodec('aac');
-        setBrokenMp4Index(false);
+        const cachedProbe = initialInfo.probes?.[String(initialFileIndex)];
+        if (cachedProbe && Number(cachedProbe.duration) > 0) {
+          setNeedsTranscode(!!cachedProbe.needsTranscode);
+          setMediaDuration(Number(cachedProbe.duration));
+          setVcodec(cachedProbe.videoCodec || '');
+          setAcodec(cachedProbe.audioCodec || '');
+          setBrokenMp4Index(Boolean(cachedProbe.brokenMp4Index));
+          logDebug(`[Torrent Probe] Using cached metadata: duration=${cachedProbe.duration}s, needsTranscode=${!!cachedProbe.needsTranscode}, brokenMp4Index=${Boolean(cachedProbe.brokenMp4Index)}`);
+        } else {
+          // Start with direct playback. The background probe below promotes this
+          // to a transcode only when the codecs genuinely need it.
+          setNeedsTranscode(false);
+          setMediaDuration(Number(initialInfo.duration) > 0 ? Number(initialInfo.duration) : 0);
+          setVcodec('');
+          setAcodec('aac');
+          setBrokenMp4Index(Boolean(cachedProbe?.brokenMp4Index));
+        }
 
         const videoObj = attachResumeProgress({
           id: initialInfo.infoHash,
@@ -1633,6 +1640,7 @@ export default function App() {
           rawStreamUrl: `/api/torrent/stream?infoHash=${encodeURIComponent(initialInfo.infoHash)}&fileIndex=${encodeURIComponent(initialFileIndex)}`,
           service: 'torrent',
           torrentFileIndex: initialFileIndex,
+          serverTorrentReady: true,
           timestamp: Date.now()
         }, null);
 
@@ -1641,6 +1649,10 @@ export default function App() {
         setPlayerLoaderMessage('');
         addToHistory(videoObj);
         setTorrentStats(null);
+
+        if (cachedProbe && Number(cachedProbe.duration) > 0) {
+          return;
+        }
 
         // Run probe in the background (wait for backend URL to be resolved)
         logDebug(`[Torrent Probe] Initiating background probe for index ${initialFileIndex}...`);
