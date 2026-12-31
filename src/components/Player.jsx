@@ -989,6 +989,8 @@ export default function Player({
   const recoveryAttemptsRef = useRef(0);
   const recoveryTimeRef = useRef(0);
   const lastVideoIdRef = useRef(null);
+  const lastExplicitSeekRef = useRef({ time: 0, at: 0 });
+  const tvZeroResetCountRef = useRef(0);
   const lastStreamUrlRef = useRef(null);
   const lastNeedsTranscodeRef = useRef(needsTranscode);
   const lastQualityRef = useRef(selectedQuality);
@@ -1720,6 +1722,8 @@ export default function Player({
       const seekTime = duration > 0 ? Math.min(duration, rawTarget) : rawTarget;
 
       recoveryTimeRef.current = seekTime;
+      lastExplicitSeekRef.current = { time: seekTime, at: Date.now() };
+      tvZeroResetCountRef.current = 0;
 
       if (useTranscode) {
         debounceSeekTranscoded(seekTime);
@@ -1886,20 +1890,29 @@ export default function Player({
   const checkForResumeProgress = (id) => {
     const resumeKey = `${id}:${currentVideo?.torrentFileIndex ?? ''}:${currentVideo?.streamUrl ?? ''}`;
     if (resumePromptedKeyRef.current === resumeKey) return;
-    // Mark checked immediately so a brand-new playback (starting at 0:00) never
-    // triggers a mid-session resume prompt later after seeking or rebuffering.
-    resumePromptedKeyRef.current = resumeKey;
 
     const livePos = Number(videoRef.current?.currentTime || 0) + Number(transcodeStartTime || 0);
-    if (livePos > 15) return;
+    if (livePos > 15) {
+      resumePromptedKeyRef.current = resumeKey;
+      return;
+    }
 
     const directTime = Number(currentVideo?.currentTime || 0);
     const directDuration = Number(currentVideo?.duration || 0);
     const item = historyList.find(x => x.id === id);
     const time = directTime > 0 ? directTime : Number(item?.currentTime || 0);
-    const duration = directDuration > 0 ? directDuration : Number(item?.duration || 0);
+    const itemDuration = Number(item?.duration || 0);
+    const videoDur = isFinite(videoRef.current?.duration) ? Number(videoRef.current.duration) : 0;
+    const duration = directDuration > 0
+      ? directDuration
+      : (itemDuration > 0 ? itemDuration : (mediaDuration > 0 ? mediaDuration : videoDur));
 
-    if (time > 15 && duration > 0 && time < duration * 0.95) {
+    // Wait until duration is known before marking this video checked, so
+    // opening a saved title on TV doesn't permanently suppress the Resume prompt.
+    if (duration <= 0) return;
+    resumePromptedKeyRef.current = resumeKey;
+
+    if (time > 15 && time < duration * 0.95) {
       setResumeTime(time);
       setShowResumePrompt(true);
       if (currentVideo?.service === 'torrent' && apiBaseUrl && id) {
@@ -1946,6 +1959,30 @@ export default function Player({
     const duration = mediaDuration > 0 ? mediaDuration : video.duration;
 
     if (isNaN(displayTime) || isNaN(duration) || duration <= 0) return;
+
+    // Guard against Smart TV (webOS / Android TV) <video> silently resetting
+    // currentTime back to 00:00 after a forward seek on raw MP4s.
+    if (
+      recoveryTimeRef.current > 20 &&
+      displayTime < 3 &&
+      !isRecoveringRef.current &&
+      !isTranscodedPlayback(video)
+    ) {
+      const sinceExplicitSeek = Date.now() - lastExplicitSeekRef.current.at;
+      if (sinceExplicitSeek > 4000 || lastExplicitSeekRef.current.time > 20) {
+        tvZeroResetCountRef.current += 1;
+        if (tvZeroResetCountRef.current <= 2) {
+          console.warn(`[Player] Unexpected reset to ${displayTime.toFixed(1)}s from ${recoveryTimeRef.current.toFixed(1)}s — restoring position (attempt ${tvZeroResetCountRef.current})`);
+          video.currentTime = recoveryTimeRef.current;
+          return;
+        } else {
+          console.warn(`[Player] Repeated reset to 00:00 on direct MP4 — switching to server transcode at ${recoveryTimeRef.current.toFixed(1)}s`);
+          tvZeroResetCountRef.current = 0;
+          setForceServerTranscode(true);
+          return;
+        }
+      }
+    }
 
     if (!isRecoveringRef.current && displayTime > 1) {
       recoveryTimeRef.current = displayTime;

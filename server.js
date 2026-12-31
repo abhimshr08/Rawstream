@@ -3795,9 +3795,10 @@ app.get('/api/torrent/stream', async (req, res) => {
       const isOpenInitial = start === 0 && isFullOpenRange;
       const layout = torrent._rsMp4Layout;
       const probeCutoff = layout?.faststart && layout?.moovEnd > 0 ? layout.moovEnd : 4 * 1024 * 1024;
+      const isTvClient = /Web0S|WebOS|SmartTV|NetCast|Tizen|Android TV/i.test(String(req.headers['user-agent'] || ''));
       let chunkCap = (isMobileClient && start > 0 && start < probeCutoff)
         ? MAX_MOBILE_PROBE_CHUNK
-        : MAX_BROWSER_CHUNK;
+        : (isTvClient && start > 0 ? 24 * 1024 * 1024 : MAX_BROWSER_CHUNK);
       if (isOpenInitial && moovEndPiece != null) {
         chunkCap = 512 * 1024;
       } else if (isOpenInitial) {
