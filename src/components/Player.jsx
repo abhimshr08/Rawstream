@@ -840,15 +840,25 @@ export default function Player({
             video.pause();
           }
           break;
-        case 'ArrowLeft':
-          if (!video || (!activeVideo && !video.currentSrc)) return;
-          e.preventDefault();
-          if (skipRef.current) skipRef.current(-10);
-          break;
         case 'ArrowRight':
+        case 'MediaFastForward':
+        case 'FastForward':
           if (!video || (!activeVideo && !video.currentSrc)) return;
           e.preventDefault();
-          if (skipRef.current) skipRef.current(10);
+          if (skipRef.current) skipRef.current(e.key === 'ArrowRight' ? 10 : 30);
+          break;
+        case 'ArrowLeft':
+        case 'MediaRewind':
+        case 'Rewind':
+          if (!video || (!activeVideo && !video.currentSrc)) return;
+          e.preventDefault();
+          if (skipRef.current) skipRef.current(e.key === 'ArrowLeft' ? -10 : -30);
+          break;
+        case 'MediaPlayPause':
+          if (!video || (!activeVideo && !video.currentSrc)) return;
+          e.preventDefault();
+          if (video.paused) video.play().catch(() => {});
+          else video.pause();
           break;
         case 'ArrowUp':
           if (!video || (!activeVideo && !video.currentSrc)) return;
@@ -1701,16 +1711,23 @@ export default function Player({
       const seekTime = Math.max(0, Math.min(mediaDuration, video.currentTime + seconds));
       debounceSeekGDrive(seekTime);
     } else {
-      const duration = mediaDuration > 0 ? mediaDuration : video.duration;
+      const duration = mediaDuration > 0 ? mediaDuration : (isFinite(video.duration) ? video.duration : 0);
       const useTranscode = isTranscodedPlayback(video);
-      const currentTime = useTranscode 
-        ? (transcodeStartTime + video.currentTime) 
-        : video.currentTime;
-      const seekTime = Math.max(0, Math.min(duration || 0, currentTime + seconds));
+      const currentTime = useTranscode
+        ? (transcodeStartTime + video.currentTime)
+        : (video.currentTime > 0 ? video.currentTime : (recoveryTimeRef.current || 0));
+      const rawTarget = Math.max(0, currentTime + seconds);
+      const seekTime = duration > 0 ? Math.min(duration, rawTarget) : rawTarget;
+
+      recoveryTimeRef.current = seekTime;
 
       if (useTranscode) {
         debounceSeekTranscoded(seekTime);
       } else {
+        if (currentVideo?.service === 'torrent' && apiBaseUrl && currentVideo?.id && duration > 0) {
+          const idx = currentVideo.torrentFileIndex || 0;
+          fetch(`${apiBaseUrl}/api/torrent/prefetch?infoHash=${encodeURIComponent(currentVideo.id)}&fileIndex=${encodeURIComponent(idx)}&time=${seekTime.toFixed(1)}&duration=${duration.toFixed(1)}`).catch(() => {});
+        }
         video.currentTime = seekTime;
       }
     }
@@ -1929,6 +1946,10 @@ export default function Player({
     const duration = mediaDuration > 0 ? mediaDuration : video.duration;
 
     if (isNaN(displayTime) || isNaN(duration) || duration <= 0) return;
+
+    if (!isRecoveringRef.current && displayTime > 1) {
+      recoveryTimeRef.current = displayTime;
+    }
 
     try {
       if (onSyncProgress) {
