@@ -90,6 +90,7 @@ export default function FilmStripRail({
   const touchStartXRef = useRef(null);
   const openingRef = useRef({ active: false, startTime: 0, item: null, idx: -1, fallbackTimer: null });
   const [isOpening, setIsOpening] = useState(false);
+  const [webglUnsupported, setWebglUnsupported] = useState(false);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
   const loadedImgsRef = useRef(new Map());
@@ -173,7 +174,7 @@ export default function FilmStripRail({
     };
   }, [items.map((i) => i.title).join('|'), activeTorrentInfo?.infoHash, apiBaseUrl]);
 
-  const isFlat = Boolean(isPlayerActive || reduceMotion);
+  const isFlat = Boolean(isPlayerActive || reduceMotion || webglUnsupported);
 
   // Initialize WebGL cylinder engine & continuous spring render loop (only rebuild on layout/list change)
   useEffect(() => {
@@ -182,7 +183,10 @@ export default function FilmStripRail({
     if (!canvas) return undefined;
 
     const engine = createCylinderEngine(canvas);
-    if (!engine) return undefined;
+    if (!engine) {
+      setWebglUnsupported(true);
+      return undefined;
+    }
     engineRef.current = engine;
 
     let alive = true;
@@ -533,9 +537,13 @@ export default function FilmStripRail({
           )}
         </div>
       ) : (
-        <div className="film-strip-track is-unrolled" role="list">
+        <div
+          className="film-strip-track is-unrolled"
+          role="list"
+          style={!isPlayerActive ? { width: 'fit-content', maxWidth: '100%', margin: '0 auto', borderRadius: '20px', padding: '0.85rem 1rem' } : undefined}
+        >
           <div className="film-strip-sprockets" aria-hidden="true" />
-          <div className="film-strip-frames">
+          <div className="film-strip-frames" style={!isPlayerActive ? { justifyContent: 'center' } : undefined}>
             {items.map((item, idx) => {
               const cleanTitle = cleanMovieTitle(item.title);
               const posterUrl = posters[cleanTitle] || '';

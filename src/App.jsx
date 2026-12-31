@@ -2380,7 +2380,7 @@ export default function App() {
                 list={historyList}
                 currentVideoId={currentVideo?.id}
                 isPlayerActive={false}
-                reduceMotion={disableFx}
+                reduceMotion={localStorage.getItem('rawstream_disable_fx') === 'true'}
                 activeTorrentInfo={activeTorrentInfo}
                 apiBaseUrl={streamApiBaseUrl}
                 onSelect={(item) => {
