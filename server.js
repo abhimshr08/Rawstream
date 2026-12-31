@@ -3055,8 +3055,19 @@ app.get('/api/stream', async (req, res) => {
       let ffArgs = [];
       const syncArgs = isVideoCopy ? [] : ['-vsync', 'cfr'];
       if (isTorrentStream) {
+        let isBrokenMp4 = Boolean(cachedProbeMeta?.brokenMp4Index);
+        if (!isBrokenMp4) {
+          try {
+            const parsedUrl = new URL(resolvedUrl);
+            const ih = parsedUrl.searchParams.get('infoHash');
+            const fi = parsedUrl.searchParams.get('fileIndex') || '0';
+            if (ih) isBrokenMp4 = Boolean(getCachedTorrentMeta(ih)?.probes?.[String(fi)]?.brokenMp4Index);
+          } catch (e) { /* ignore */ }
+        }
+        const useSequentialInput = isBrokenMp4 && (!startT || startT === '0');
         ffArgs = [
-          '-fflags', '+genpts+fastseek',
+          '-fflags', useSequentialInput ? '+genpts' : '+genpts+fastseek',
+          ...(useSequentialInput ? ['-seekable', '0'] : []),
           '-probesize', '8M',
           '-analyzeduration', '3M',
           ...(startT && startT !== '0' ? ['-ss', startT] : []),
