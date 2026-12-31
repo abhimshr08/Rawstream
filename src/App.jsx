@@ -2312,7 +2312,9 @@ export default function App() {
             )}
 
             {/* Streaming flow pipeline above the movie player */}
-            <TorrentStats stats={torrentStats} duration={mediaDuration} isPlaying={isPlayerPlaying} />
+            {currentVideo && (
+              <TorrentStats stats={torrentStats} duration={mediaDuration} isPlaying={isPlayerPlaying} />
+            )}
 
             {/* Core Player container + Next Movie button */}
             <div className="player-stage-row">
