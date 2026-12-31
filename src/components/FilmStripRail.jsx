@@ -537,6 +537,9 @@ export default function FilmStripRail({
           <div className="film-strip-sprockets" aria-hidden="true" />
           <div className="film-strip-frames">
             {items.map((item, idx) => {
+              const cleanTitle = cleanMovieTitle(item.title);
+              const posterUrl = posters[cleanTitle] || '';
+              const [c0, c1] = getPaletteForTitle(cleanTitle);
               const pct = item.duration > 0 && item.progress > 0
                 ? Math.min(100, Math.max(2, Math.round((item.progress / item.duration) * 100)))
                 : 0;
@@ -548,20 +551,77 @@ export default function FilmStripRail({
                   type="button"
                   role="listitem"
                   className={`film-frame ${isActive ? 'is-active' : ''}`}
+                  style={{
+                    minHeight: isPlayerActive ? '120px' : '270px',
+                    borderRadius: '16px',
+                    background: `linear-gradient(155deg, ${c0}, ${c1})`,
+                    color: '#fff',
+                    justifyContent: 'flex-end',
+                  }}
                   onClick={() => {
                     setActiveIndex(idx);
                     onSelect(item);
                   }}
                 >
-                  <span className="film-frame-title">{cleanMovieTitle(item.title)}</span>
-                  <span className="film-frame-meta">
+                  {posterUrl && (
+                    <img
+                      src={posterUrl}
+                      alt=""
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        width: '100%',
+                        height: '100%',
+                        objectFit: 'cover',
+                        pointerEvents: 'none',
+                      }}
+                    />
+                  )}
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      background: 'linear-gradient(180deg, rgba(15,23,42,0.18) 0%, rgba(15,23,42,0.88) 100%)',
+                      pointerEvents: 'none',
+                    }}
+                  />
+                  {!isPlayerActive && (
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        position: 'relative',
+                        zIndex: 1,
+                        alignSelf: 'center',
+                        marginBottom: 'auto',
+                        marginTop: 'auto',
+                        width: '46px',
+                        height: '46px',
+                        borderRadius: '999px',
+                        background: 'rgba(255,255,255,0.18)',
+                        backdropFilter: 'blur(8px)',
+                        border: '1px solid rgba(255,255,255,0.32)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: '#fff',
+                      }}
+                    >
+                      <Play size={18} fill="currentColor" />
+                    </span>
+                  )}
+                  <span className="film-frame-title" style={{ position: 'relative', zIndex: 1, color: '#fff' }}>
+                    {cleanTitle}
+                  </span>
+                  <span className="film-frame-meta" style={{ position: 'relative', zIndex: 1, color: 'rgba(255,255,255,0.78)' }}>
                     <span>{sourceLabel(item.service)}</span>
                     {resumeStr && <span className="tabular">{`Resume ${resumeStr}`}</span>}
                     {!resumeStr && formatDate(item.lastWatchedAt || item.createdAt) && (
                       <span className="tabular">{formatDate(item.lastWatchedAt || item.createdAt)}</span>
                     )}
                   </span>
-                  <span className="film-frame-progress" aria-hidden="true">
+                  <span className="film-frame-progress" aria-hidden="true" style={{ position: 'relative', zIndex: 1 }}>
                     <span className="film-frame-progress-fill" style={{ width: `${pct}%` }} />
                   </span>
                 </button>
