@@ -2434,7 +2434,20 @@ async function ensureSequentialHlsRemux(infoHash, fileIndex, variant) {
   const key = `${infoHash.toLowerCase()}:${fileIndex}:${variant}`;
   let entry = hlsSequentialRemuxes.get(key);
 
-  if (!entry && !(fs.existsSync(playlistPath) && fs.readFileSync(playlistPath, 'utf8').includes('#EXT-X-ENDLIST'))) {
+  let hasValidCompleteCache = false;
+  if (!entry && fs.existsSync(playlistPath)) {
+    const raw = fs.readFileSync(playlistPath, 'utf8');
+    if (raw.includes('#EXT-X-ENDLIST')) {
+      const segFiles = raw.split('\n').map(l => l.trim()).filter(l => /^seq_\d{5}\.ts$/.test(l));
+      hasValidCompleteCache = segFiles.length > 0 && segFiles.every(f => fs.existsSync(path.join(dir, f)));
+      if (!hasValidCompleteCache) {
+        console.log(`[HLS] Stale/pruned sequential cache for ${infoHash}/${fileIndex} (missing segments) — resetting`);
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+      }
+    }
+  }
+
+  if (!entry && !hasValidCompleteCache) {
     fs.mkdirSync(dir, { recursive: true });
     const source = hlsSourceUrl(infoHash, fileIndex);
     const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
@@ -2512,10 +2525,21 @@ function pruneHlsCache() {
       walk(HLS_CACHE_DIR);
       let total = files.reduce((sum, f) => sum + f.size, 0);
       if (total <= HLS_CACHE_MAX_BYTES) return;
+      const prunedDirs = new Set();
       files.sort((a, b) => a.mtime - b.mtime);
       for (const file of files) {
         if (total <= HLS_CACHE_MAX_BYTES) break;
-        try { fs.unlinkSync(file.full); total -= file.size; } catch (e) { /* ignore */ }
+        try {
+          fs.unlinkSync(file.full);
+          total -= file.size;
+          prunedDirs.add(path.dirname(file.full));
+        } catch (e) { /* ignore */ }
+      }
+      for (const dir of prunedDirs) {
+        const seqPlaylist = path.join(dir, 'seq.m3u8');
+        if (fs.existsSync(seqPlaylist)) {
+          try { fs.unlinkSync(seqPlaylist); } catch (e) { /* ignore */ }
+        }
       }
       console.log(`[HLS] Pruned segment cache to ${(total / 1024 / 1024).toFixed(1)}MB`);
     } catch (err) {
