@@ -235,8 +235,8 @@ function scheduleMp4LayoutCheck(torrent, fileOffset, fileLength, fileEndPiece, p
   setTimeout(tick, 100);
 }
 
-const DEFAULT_IDLE_UPLOAD_LIMIT = 256 * 1024; // 256 KB/s cap when no torrent is actively downloading
-const DEFAULT_ACTIVE_UPLOAD_LIMIT = 3 * 1024 * 1024; // 3 MB/s cap while downloading so home router NAT/Funnel never starves
+const DEFAULT_IDLE_UPLOAD_LIMIT = 128 * 1024; // 128 KB/s cap when no torrent is actively downloading
+const DEFAULT_ACTIVE_UPLOAD_LIMIT = 512 * 1024; // 512 KB/s cap while downloading so home router NAT/Funnel never starves
 
 function syncUploadThrottle() {
   if (!torrentClient || torrentClient.destroyed || typeof torrentClient.throttleUpload !== 'function') return;
@@ -303,7 +303,7 @@ async function getTorrentClient() {
       utp: true,
       seedOutgoingConnections: true,
       uploadLimit: DEFAULT_IDLE_UPLOAD_LIMIT,
-      alwaysChokeSeeders: false,
+      alwaysChokeSeeders: true,
       tracker: {
         rtcConfig: {
           iceServers: [
@@ -774,7 +774,7 @@ function focusActiveTorrent(torrent) {
     }
     const now = Date.now();
     if (!torrent.done && ((torrent.downloadSpeed || 0) < 128 * 1024 || (Array.isArray(torrent.wires) && torrent.wires.length > 40))) {
-      evictDeadWires(torrent);
+      evictDeadWires(torrent, { minWiresToEvict: (torrent.downloadSpeed || 0) < 128 * 1024 ? 8 : 35 });
     }
     if (!torrent.done && ((torrent.downloadSpeed || 0) < 50 * 1024 || (torrent.numPeers || 0) <= 2) && now - (torrent._lastFocusAnnounceAt || 0) > 15000) {
       torrent._lastFocusAnnounceAt = now;
@@ -4172,6 +4172,15 @@ app.get('/api/torrent/stream', async (req, res) => {
           if (aheadEnd >= aheadStart) {
             torrent.select(aheadStart, aheadEnd, priorityLow);
             torrent._readaheadSelection = { start: aheadStart, end: aheadEnd };
+          }
+          // If the opening header pieces still haven't finished when a 25s timeout closes,
+          // keep high + critical priority on them so the retry succeeds instead of stalling at <100%.
+          if (start < 8 * 1024 * 1024 && torrent.bitfield && !torrent.bitfield.get(fileStartPiece)) {
+            const headEnd = Math.min(fileEndPiece, fileStartPiece + 4);
+            torrent.select(fileStartPiece, headEnd, priorityHigh);
+            if (typeof torrent.critical === 'function') {
+              torrent.critical(fileStartPiece, Math.min(headEnd, fileStartPiece + 2));
+            }
           }
         }
       } catch (e) { /* torrent may be destroyed */ }
